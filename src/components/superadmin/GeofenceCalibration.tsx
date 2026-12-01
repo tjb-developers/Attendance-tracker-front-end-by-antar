@@ -7,19 +7,82 @@ import {
   Clock,
   Save,
   Plus,
-  Trash2,
+  Users,
   CheckCircle2,
   AlertTriangle,
   X,
   LocateFixed,
   Info,
   Shield,
+  ShieldCheck,
+  ArrowUpRight,
 } from 'lucide-react';
 import { Office } from '../../types';
+import { ActiveTab } from '../layout/Sidebar';
 import { ClockTimePicker, parseTimeToParts, buildTimeOutputs } from '../common/ClockTimePicker';
+import { appAlert } from '../common/AppDialog';
+import { officesApi } from '../../services/apiClient';
 
-export const GeofenceCalibration: React.FC = () => {
-  const { offices, updateOfficeCalibration, addOffice, deleteOffice, isSuperAdmin } = useApp();
+const parseTimeToMinutes = (timeStr?: string | null): number | null => {
+  if (!timeStr) return null;
+  const trimmed = String(timeStr).trim();
+  if (!trimmed) return null;
+  const match24 = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (match24 && !/[ap]m/i.test(trimmed)) {
+    const h = parseInt(match24[1], 10);
+    const m = parseInt(match24[2], 10);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return h * 60 + m;
+  }
+  const parts = parseTimeToParts(trimmed, 0, 0, 'AM');
+  const hNum = parseInt(String(parts.hour), 10) || 0;
+  const mNum = parseInt(String(parts.minute), 10) || 0;
+  let h24 = hNum % 12;
+  if (parts.ampm === 'PM') h24 += 12;
+  return h24 * 60 + mNum;
+};
+
+const formatMinutesTo12h = (totalMins: number): string => {
+  const wrapped = ((totalMins % 1440) + 1440) % 1440;
+  const h24 = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  const ampm: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${ampm}`;
+};
+
+const toDisplay12h = (timeStr?: string | null, fallback = '01:00 PM'): string => {
+  const mins = parseTimeToMinutes(timeStr);
+  return mins !== null ? formatMinutesTo12h(mins) : fallback;
+};
+
+interface GeofenceCalibrationProps {
+  onNavigate?: (tab: ActiveTab) => void;
+}
+
+export const GeofenceCalibration: React.FC<GeofenceCalibrationProps> = ({ onNavigate }) => {
+  const {
+    offices,
+    employees,
+    admins,
+    updateOfficeCalibration,
+    addOffice,
+    isSuperAdmin,
+    setSelectedOfficeId: setGlobalOfficeId,
+  } = useApp();
+
+  const getOfficeAdminCount = (officeId: string) =>
+    admins.filter(
+      (a) =>
+        a.role !== 'super_admin' &&
+        ((Array.isArray(a.assigned_office_ids) && a.assigned_office_ids.includes(officeId)) ||
+          (a as any).office_id === officeId ||
+          (a as any).emp_official_id === officeId)
+    ).length;
+
+  const getOfficeEmployeeCount = (officeId: string) =>
+    employees.filter(
+      (e) => e.office_id === officeId || (e as any).emp_official_id === officeId
+    ).length;
 
   const [selectedOfficeId, setSelectedOfficeId] = useState<string>('');
   const [isEditingOffice, setIsEditingOffice] = useState<boolean>(false);
@@ -39,7 +102,14 @@ export const GeofenceCalibration: React.FC = () => {
   const [officeStartTimeIso, setOfficeStartTimeIso] = useState<string>('');
   const [officeEndTime, setOfficeEndTime] = useState(activeOffice?.office_end_time || activeOffice?.shift_end_time || '05:30 PM');
   const [officeEndTimeIso, setOfficeEndTimeIso] = useState<string>('');
-  const [breakAllowance, setBreakAllowance] = useState(activeOffice?.break_allowance || activeOffice?.standard_break_allowance_minutes || 60);
+  const [breakAllowance, setBreakAllowance] = useState(60);
+  const [breakStartTime, setBreakStartTime] = useState(toDisplay12h(activeOffice?.break_start_time, '01:00 PM'));
+  const [breakEndTime, setBreakEndTime] = useState(toDisplay12h(activeOffice?.break_end_time, '02:00 PM'));
+  const [breakScheduleInfo, setBreakScheduleInfo] = useState<{
+    configured: boolean;
+    break_start_time: string | null;
+    break_end_time: string | null;
+  } | null>(null);
   const [gracePeriod, setGracePeriod] = useState(activeOffice?.grace_period || activeOffice?.break_grace_period_minutes || 15);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -65,8 +135,12 @@ export const GeofenceCalibration: React.FC = () => {
   const [newOfficeEndTime, setNewOfficeEndTime] = useState('05:30 PM');
   const [newOfficeEndTimeIso, setNewOfficeEndTimeIso] = useState<string>('');
   const [newBreakAllowance, setNewBreakAllowance] = useState(60);
+  const [newBreakStartTime, setNewBreakStartTime] = useState('01:00 PM');
+  const [newBreakEndTime, setNewBreakEndTime] = useState('02:00 PM');
   const [newGracePeriod, setNewGracePeriod] = useState(15);
   const [isCreatingOffice, setIsCreatingOffice] = useState(false);
+  const [isEmployeesModalOpen, setIsEmployeesModalOpen] = useState(false);
+  const [isAdminsModalOpen, setIsAdminsModalOpen] = useState(false);
 
   // Field validation error states
   const [modalErrors, setModalErrors] = useState<Record<string, string>>({});
@@ -151,8 +225,9 @@ export const GeofenceCalibration: React.FC = () => {
     );
   };
 
-  // Sync state whenever offices change (only if an office is currently selected)
+  // Sync state whenever offices change (only when NOT actively editing the form)
   useEffect(() => {
+    if (isEditingOffice) return;
     if (selectedOfficeId && offices.length > 0) {
       const current = offices.find((o) => o.id === selectedOfficeId);
       if (current) {
@@ -169,14 +244,43 @@ export const GeofenceCalibration: React.FC = () => {
         setOfficeStartTimeIso('');
         setOfficeEndTime(current.office_end_time || current.shift_end_time || '05:30 PM');
         setOfficeEndTimeIso('');
-        setBreakAllowance(current.break_allowance || current.standard_break_allowance_minutes || 60);
+        setBreakAllowance(60);
+        setBreakStartTime(toDisplay12h(current.break_start_time, '01:00 PM'));
+        setBreakEndTime(toDisplay12h(current.break_end_time, '02:00 PM'));
         setGracePeriod(current.grace_period || current.break_grace_period_minutes || 15);
       } else {
         setSelectedOfficeId('');
         setIsEditingOffice(false);
       }
     }
-  }, [offices, selectedOfficeId]);
+  }, [offices, selectedOfficeId, isEditingOffice]);
+
+  // Fetch office break schedule whenever selected office changes (and not actively editing)
+  useEffect(() => {
+    if (!selectedOfficeId || isEditingOffice) return;
+    let cancelled = false;
+    officesApi
+      .getBreakSchedule(selectedOfficeId)
+      .then((res) => {
+        const payload = res?.data;
+        if (cancelled || !payload) return;
+        const bs12 = payload.break_start_time ? toDisplay12h(payload.break_start_time) : null;
+        const be12 = payload.break_end_time ? toDisplay12h(payload.break_end_time) : null;
+        setBreakScheduleInfo({
+          configured: Boolean(payload.configured),
+          break_start_time: bs12,
+          break_end_time: be12,
+        });
+        if (bs12) setBreakStartTime(bs12);
+        if (be12) setBreakEndTime(be12);
+      })
+      .catch(() => {
+        if (!cancelled) setBreakScheduleInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOfficeId, isEditingOffice]);
 
   const handleOfficeSelect = (id: string) => {
     setSelectedOfficeId(id);
@@ -196,7 +300,9 @@ export const GeofenceCalibration: React.FC = () => {
       setOfficeStartTimeIso('');
       setOfficeEndTime(off.office_end_time || off.shift_end_time || '05:30 PM');
       setOfficeEndTimeIso('');
-      setBreakAllowance(off.break_allowance || off.standard_break_allowance_minutes || 60);
+      setBreakAllowance(60);
+      setBreakStartTime(toDisplay12h(off.break_start_time, '01:00 PM'));
+      setBreakEndTime(toDisplay12h(off.break_end_time, '02:00 PM'));
       setGracePeriod(off.grace_period || off.break_grace_period_minutes || 15);
       setSaveSuccess(false);
     }
@@ -215,6 +321,8 @@ export const GeofenceCalibration: React.FC = () => {
     radius: string | number;
     startTime: string;
     endTime: string;
+    breakStartTime: string;
+    breakEndTime: string;
     breakMin: string | number;
     graceMin: string | number;
   }) => {
@@ -281,9 +389,24 @@ export const GeofenceCalibration: React.FC = () => {
       errs.endTime = 'Office End Time is required (e.g. 05:30 PM).';
     }
 
-    const bNum = typeof data.breakMin === 'number' ? data.breakMin : parseInt(String(data.breakMin), 10);
-    if (isNaN(bNum) || bNum < 0 || bNum > 480) {
-      errs.breakMin = 'Break allowance must be between 0 and 480 minutes.';
+    const shiftStartMins = parseTimeToMinutes(data.startTime);
+    const shiftEndMins = parseTimeToMinutes(data.endTime);
+    const bStartMins = parseTimeToMinutes(data.breakStartTime);
+    const bEndMins = parseTimeToMinutes(data.breakEndTime);
+
+    if (bStartMins === null) {
+      errs.breakWindow = 'Break Start Time is required.';
+    } else if (bEndMins === null) {
+      errs.breakWindow = 'Break End Time is required.';
+    } else if (bEndMins - bStartMins !== 60) {
+      errs.breakWindow = 'Break window must span exactly 60 minutes (e.g. 01:00 PM to 02:00 PM).';
+    } else if (
+      shiftStartMins !== null &&
+      shiftEndMins !== null &&
+      shiftEndMins > shiftStartMins &&
+      (bStartMins < shiftStartMins || bEndMins > shiftEndMins)
+    ) {
+      errs.breakWindow = 'Break window must fall inside the office shift hours.';
     }
 
     const gNum = typeof data.graceMin === 'number' ? data.graceMin : parseInt(String(data.graceMin), 10);
@@ -310,14 +433,16 @@ export const GeofenceCalibration: React.FC = () => {
       radius: radiusMeters,
       startTime: officeStartTime,
       endTime: officeEndTime,
-      breakMin: breakAllowance,
+      breakStartTime,
+      breakEndTime,
+      breakMin: 60,
       graceMin: gracePeriod,
     });
 
     if (Object.keys(errors).length > 0) {
       setMainErrors(errors);
       const firstMsg = Object.values(errors)[0];
-      alert(`Validation Error:\n• ${firstMsg}`);
+      appAlert(firstMsg, 'Validation Error');
       return;
     }
     setMainErrors({});
@@ -330,7 +455,7 @@ export const GeofenceCalibration: React.FC = () => {
     const endParts = parseTimeToParts(officeEndTime, 5, 30, 'PM');
     const computedEnd = buildTimeOutputs(endParts.hour, endParts.minute, endParts.ampm);
 
-    await updateOfficeCalibration(activeOffice.id, {
+    const ok = await updateOfficeCalibration(activeOffice.id, {
       office_name: officeName.trim(),
       name: officeName.trim(),
       office_code: officeCode.trim().toUpperCase(),
@@ -354,16 +479,26 @@ export const GeofenceCalibration: React.FC = () => {
       shift_start_time: computedStart.display12h,
       office_end_time: officeEndTimeIso || computedEnd.isoTimestamp,
       shift_end_time: computedEnd.display12h,
-      standard_break_allowance_minutes: Number(breakAllowance),
-      break_allowance: Number(breakAllowance),
-      break_allowence: Number(breakAllowance),
+      standard_break_allowance_minutes: 60,
+      break_allowance: 60,
+      break_allowence: 60,
+      break_start_time: breakStartTime,
+      break_end_time: breakEndTime,
       break_grace_period_minutes: Number(gracePeriod),
       grace_period: Number(gracePeriod),
       office_grace_period: Number(gracePeriod),
     });
 
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 4000);
+    if (ok) {
+      setBreakScheduleInfo({
+        configured: true,
+        break_start_time: breakStartTime,
+        break_end_time: breakEndTime,
+      });
+      setIsEditingOffice(false);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 4000);
+    }
   };
 
   const handleCreateOffice = async (e: React.FormEvent) => {
@@ -381,14 +516,16 @@ export const GeofenceCalibration: React.FC = () => {
       radius: newRadiusMeters,
       startTime: newOfficeStartTime,
       endTime: newOfficeEndTime,
-      breakMin: newBreakAllowance,
+      breakStartTime: newBreakStartTime,
+      breakEndTime: newBreakEndTime,
+      breakMin: 60,
       graceMin: newGracePeriod,
     });
 
     if (Object.keys(errors).length > 0) {
       setModalErrors(errors);
       const firstMsg = Object.values(errors)[0];
-      alert(`Validation Error:\n• ${firstMsg}`);
+      appAlert(firstMsg, 'Validation Error');
       return;
     }
     setModalErrors({});
@@ -426,9 +563,11 @@ export const GeofenceCalibration: React.FC = () => {
       geofence_radius: Number(newRadiusMeters) || 100,
       time_zone: 'Asia/Kolkata',
       working_days: [1, 2, 3, 4, 5, 6],
-      standard_break_allowance_minutes: Number(newBreakAllowance) || 60,
-      break_allowance: Number(newBreakAllowance) || 60,
-      break_allowence: Number(newBreakAllowance) || 60,
+      standard_break_allowance_minutes: 60,
+      break_allowance: 60,
+      break_allowence: 60,
+      break_start_time: newBreakStartTime,
+      break_end_time: newBreakEndTime,
       break_grace_period_minutes: Number(newGracePeriod) || 15,
       grace_period: Number(newGracePeriod) || 15,
       office_grace_period: Number(newGracePeriod) || 15,
@@ -458,22 +597,14 @@ export const GeofenceCalibration: React.FC = () => {
       setNewOfficeStartTimeIso('');
       setNewOfficeEndTime('05:30 PM');
       setNewOfficeEndTimeIso('');
+      setNewBreakStartTime('01:00 PM');
+      setNewBreakEndTime('02:00 PM');
       setModalErrors({});
       setRegistrationPopup({
         officeName: createdName,
         officeCode: createdCode,
         location: createdLocation,
       });
-    }
-  };
-
-  const handleDeleteOffice = async (id: string, name: string) => {
-    if (offices.length <= 1) {
-      alert('Cannot delete the primary office. At least one office must exist in the system.');
-      return;
-    }
-    if (confirm(`Are you sure you want to remove "${name}" from the system?`)) {
-      await deleteOffice(id);
     }
   };
 
@@ -519,6 +650,56 @@ export const GeofenceCalibration: React.FC = () => {
         </button>
       </div>
 
+      {/* Total Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="p-4 bg-gradient-to-br from-indigo-50/80 via-white to-white rounded-2xl border border-indigo-200/80 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-indigo-100 text-indigo-700 flex-shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">
+                Total Registered Offices
+              </p>
+              <p className="text-2xl font-extrabold text-slate-900">{offices.length}</p>
+              <p className="text-[10px] text-slate-500">Active divisions with geofence calibration</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-4 bg-gradient-to-br from-blue-50/80 via-white to-white rounded-2xl border border-blue-200/80 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-blue-100 text-blue-700 flex-shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                Total Office Admins
+              </p>
+              <p className="text-2xl font-extrabold text-slate-900">
+                {admins.filter((a) => a.role !== 'super_admin').length}
+              </p>
+              <p className="text-[10px] text-slate-500">Administrators managing offices</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-4 bg-gradient-to-br from-emerald-50/80 via-white to-white rounded-2xl border border-emerald-200/80 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-emerald-100 text-emerald-700 flex-shrink-0">
+              <Users className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                Total Employees Across Offices
+              </p>
+              <p className="text-2xl font-extrabold text-slate-900">{employees.length}</p>
+              <p className="text-[10px] text-slate-500">Enrolled personnel assigned to offices</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Multi-Office Overview Cards */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
         <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
@@ -555,6 +736,8 @@ export const GeofenceCalibration: React.FC = () => {
               const displayLoc = off.locality || off.office_locality || '';
               const displayCity = off.city || off.office_city || '';
               const displayAddress = [displayLoc, displayCity].filter(Boolean).join(', ') || off.address;
+              const adminCount = getOfficeAdminCount(off.id);
+              const empCount = getOfficeEmployeeCount(off.id);
 
               return (
                 <div
@@ -581,33 +764,31 @@ export const GeofenceCalibration: React.FC = () => {
                         {displayAddress}
                       </p>
                     </div>
-                    {isSelected ? (
+                    {isSelected && (
                       <span className="p-1 rounded-full bg-indigo-600 text-white flex-shrink-0">
                         <CheckCircle2 className="w-3 h-3" />
                       </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteOffice(off.id, off.office_name);
-                        }}
-                        title="Delete office"
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-600 transition"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     )}
                   </div>
 
-                  <div className="mt-2.5 pt-2 border-t border-slate-100/80 flex items-center justify-between text-[10px] font-mono text-slate-600">
+                  <div className="mt-2.5 pt-2 border-t border-slate-100/80 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-600">
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3 h-3 text-indigo-500" />
                       {Number(off.latitude ?? off.office_lat ?? 0).toFixed(4)}, {Number(off.longitude ?? off.office_long ?? 0).toFixed(4)}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-100 font-bold text-slate-700">
-                      {off.radius_meters || off.geofence_radius || 100}m Radius
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-bold">
+                        <ShieldCheck className="w-3 h-3 text-blue-600" />
+                        {adminCount} {adminCount === 1 ? 'Admin' : 'Admins'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                        <Users className="w-3 h-3 text-emerald-600" />
+                        {empCount} {empCount === 1 ? 'Employee' : 'Employees'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 font-bold text-slate-700">
+                        {off.radius_meters || off.geofence_radius || 100}m
+                      </span>
+                    </div>
                   </div>
                 </div>
               );
@@ -625,117 +806,213 @@ export const GeofenceCalibration: React.FC = () => {
         </div>
       )}
 
-      {/* Selected Office Details View OR Edit Calibration Form (Hidden by default until an office is clicked) */}
-      {activeOffice && !isEditingOffice && (
-        <div className="bg-white rounded-2xl border border-indigo-200 shadow-sm overflow-hidden animate-fade-in">
-          <div className="px-5 py-4 bg-gradient-to-r from-indigo-50 via-blue-50 to-slate-50 border-b border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-indigo-600 text-white shadow-xs">
-                <Building2 className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-extrabold text-slate-900">
-                    {activeOffice.office_name}
-                  </h3>
-                  {activeOffice.office_code && (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase font-mono bg-blue-100 text-blue-800 border border-blue-200">
-                      {activeOffice.office_code}
-                    </span>
-                  )}
+      {/* Selected Office Details / Edit Calibration Popup Modal (Matching Admin View Modal) */}
+      {activeOffice && (
+        <div
+          className="fixed inset-0 z-50 !mt-0 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => {
+            setSelectedOfficeId('');
+            setIsEditingOffice(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Dark Header matching Admin View Card */}
+            <div className="px-6 py-4 bg-gradient-to-r from-slate-900 to-indigo-950 text-white flex items-center justify-between gap-4 flex-shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center font-extrabold text-sm flex-shrink-0 shadow-xs">
+                  <Building2 className="w-5 h-5 text-white" />
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Registered Office Details & Policy Configuration
-                </p>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-bold text-base truncate">
+                      {isEditingOffice ? `Edit / Calibrate — ${activeOffice.office_name}` : activeOffice.office_name}
+                    </h3>
+                    {activeOffice.office_code && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase font-mono bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
+                        {activeOffice.office_code}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-indigo-200 truncate">
+                    {isEditingOffice
+                      ? 'Update office details, GPS geofence boundary, and 60-minute break window'
+                      : 'Registered Office Details & Policy Configuration'}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setIsEditingOffice(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+                onClick={() => {
+                  setSelectedOfficeId('');
+                  setIsEditingOffice(false);
+                }}
+                className="text-slate-300 hover:text-white p-1 rounded-lg cursor-pointer"
+                title="Close Office Details"
               >
-                <Compass className="w-3.5 h-3.5" />
-                <span>Edit / Calibrate Office</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedOfficeId('')}
-                className="inline-flex items-center gap-1 px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold rounded-xl text-xs transition cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>Close</span>
+                <X className="w-5 h-5" />
               </button>
             </div>
-          </div>
 
-          <div className="p-5 sm:p-6 grid grid-cols-1 md:grid-cols-3 gap-5 text-xs">
-            {/* Location & Address */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <MapPin className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Location & Address</span>
-              </div>
-              <div className="space-y-1 text-slate-700">
-                <p><span className="font-semibold text-slate-500">Locality:</span> {activeOffice.locality || activeOffice.office_locality || '—'}</p>
-                <p><span className="font-semibold text-slate-500">City:</span> {activeOffice.city || activeOffice.office_city || '—'}</p>
-                <p><span className="font-semibold text-slate-500">State:</span> {activeOffice.state || activeOffice.office_state || '—'}</p>
-                <p><span className="font-semibold text-slate-500">Area PIN:</span> <span className="font-mono font-bold">{activeOffice.pin || activeOffice.office_pin || '—'}</span></p>
-              </div>
-            </div>
+            {!isEditingOffice ? (
+              <>
+                {/* Body */}
+                <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+                  {/* Clickable Registered Admins & Employees Summary Cards */}
+                  {(() => {
+                    const officeEmpCount = getOfficeEmployeeCount(activeOffice.id);
+                    const officeAdminCount = getOfficeAdminCount(activeOffice.id);
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setIsAdminsModalOpen(true)}
+                          className="p-3.5 bg-slate-50 hover:bg-indigo-50/60 rounded-xl border border-slate-200/80 hover:border-indigo-300 flex items-center justify-between gap-3 text-left transition cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center flex-shrink-0">
+                              <ShieldCheck className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                Registered Admins
+                              </span>
+                              <p className="font-extrabold text-slate-900 text-base font-mono">
+                                {officeAdminCount}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 group-hover:translate-x-0.5 transition-transform">
+                            <span>View All</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </span>
+                        </button>
 
-            {/* GPS Geofence */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <Compass className="w-3.5 h-3.5 text-blue-600" />
-                <span>GPS Geofence Boundary</span>
-              </div>
-              <div className="space-y-1 text-slate-700 font-mono">
-                <p><span className="font-sans font-semibold text-slate-500">Latitude:</span> {Number(activeOffice.latitude ?? activeOffice.office_lat ?? 0).toFixed(6)}° N</p>
-                <p><span className="font-sans font-semibold text-slate-500">Longitude:</span> {Number(activeOffice.longitude ?? activeOffice.office_long ?? 0).toFixed(6)}° E</p>
-                <p><span className="font-sans font-semibold text-slate-500">Radius:</span> <span className="font-bold text-blue-700">{activeOffice.radius_meters || activeOffice.geofence_radius || 100} meters</span></p>
-              </div>
-            </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsEmployeesModalOpen(true)}
+                          className="p-3.5 bg-slate-50 hover:bg-emerald-50/60 rounded-xl border border-slate-200/80 hover:border-emerald-300 flex items-center justify-between gap-3 text-left transition cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0">
+                              <Users className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                Registered Employees
+                              </span>
+                              <p className="font-extrabold text-slate-900 text-base font-mono">
+                                {officeEmpCount}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 group-hover:translate-x-0.5 transition-transform">
+                            <span>View All</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })()}
 
-            {/* Timings & Break Policy */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Timings & Break Policy</span>
-              </div>
-              <div className="space-y-1 text-slate-700">
-                <p><span className="font-semibold text-slate-500">Start Time:</span> <span className="font-mono font-bold">{activeOffice.office_start_time || activeOffice.shift_start_time || '10:00 AM'}</span></p>
-                <p><span className="font-semibold text-slate-500">End Time:</span> <span className="font-mono font-bold">{activeOffice.office_end_time || activeOffice.shift_end_time || '05:30 PM'}</span></p>
-                <p><span className="font-semibold text-slate-500">Break Allowance:</span> <span className="font-mono font-bold">{activeOffice.break_allowance ?? activeOffice.standard_break_allowance_minutes ?? 60} mins</span></p>
-                <p><span className="font-semibold text-slate-500">Grace Period:</span> <span className="font-mono font-bold">{activeOffice.grace_period ?? activeOffice.break_grace_period_minutes ?? 15} mins</span></p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                  {/* Detail Cards */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {/* Location & Address */}
+                    <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-indigo-600" />
+                        Location &amp; Address
+                      </span>
+                      <div className="space-y-1 text-slate-700">
+                        <p><span className="font-semibold text-slate-500">Locality:</span> <span className="font-bold text-slate-900">{activeOffice.locality || activeOffice.office_locality || '—'}</span></p>
+                        <p><span className="font-semibold text-slate-500">City:</span> <span className="font-bold text-slate-900">{activeOffice.city || activeOffice.office_city || '—'}</span></p>
+                        <p><span className="font-semibold text-slate-500">State:</span> <span className="font-bold text-slate-900">{activeOffice.state || activeOffice.office_state || '—'}</span></p>
+                        <p><span className="font-semibold text-slate-500">Area PIN:</span> <span className="font-mono font-bold text-slate-900">{activeOffice.pin || activeOffice.office_pin || '—'}</span></p>
+                      </div>
+                    </div>
 
-      {activeOffice && isEditingOffice && (
-        <form onSubmit={handleSaveCalibration} className="space-y-6">
-          <div className="flex items-center justify-between bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-2.5">
-            <span className="text-xs font-bold text-indigo-900">
-              Calibrating: {activeOffice.office_name}
-            </span>
-            <button
-              type="button"
-              onClick={() => setIsEditingOffice(false)}
-              className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
-            >
-              Back to Office Details
-            </button>
-          </div>
-          {Object.keys(mainErrors).length > 0 && (
-            <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-semibold flex items-center gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0" />
-              <span>Please correct the errors in the highlighted fields below before saving.</span>
-            </div>
-          )}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* GPS Geofence */}
+                    <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1.5">
+                        <Compass className="w-3.5 h-3.5 text-blue-600" />
+                        GPS Geofence Boundary
+                      </span>
+                      <div className="space-y-1 text-slate-700 font-mono">
+                        <p><span className="font-sans font-semibold text-slate-500">Latitude:</span> <span className="font-bold text-slate-900">{Number(activeOffice.latitude ?? activeOffice.office_lat ?? 0).toFixed(6)}° N</span></p>
+                        <p><span className="font-sans font-semibold text-slate-500">Longitude:</span> <span className="font-bold text-slate-900">{Number(activeOffice.longitude ?? activeOffice.office_long ?? 0).toFixed(6)}° E</span></p>
+                        <p><span className="font-sans font-semibold text-slate-500">Radius:</span> <span className="font-bold text-blue-700">{activeOffice.radius_meters || activeOffice.geofence_radius || 100} meters</span></p>
+                      </div>
+                    </div>
+
+                    {/* Timings & Break Policy */}
+                    <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-emerald-600" />
+                        Timings &amp; Break Policy
+                      </span>
+                      <div className="space-y-1 text-slate-700">
+                        <p><span className="font-semibold text-slate-500">Start Time:</span> <span className="font-mono font-bold text-slate-900">{activeOffice.office_start_time || activeOffice.shift_start_time || '10:00 AM'}</span></p>
+                        <p><span className="font-semibold text-slate-500">End Time:</span> <span className="font-mono font-bold text-slate-900">{activeOffice.office_end_time || activeOffice.shift_end_time || '05:30 PM'}</span></p>
+                        <p>
+                          <span className="font-semibold text-slate-500">Break Window:</span>{' '}
+                          {breakScheduleInfo ? (
+                            breakScheduleInfo.configured && breakScheduleInfo.break_start_time && breakScheduleInfo.break_end_time ? (
+                              <span className="font-mono font-bold text-blue-700">
+                                {breakScheduleInfo.break_start_time} – {breakScheduleInfo.break_end_time}
+                              </span>
+                            ) : (
+                              <span className="text-amber-600 font-semibold">Not configured</span>
+                            )
+                          ) : activeOffice.break_start_time && activeOffice.break_end_time ? (
+                            <span className="font-mono font-bold text-blue-700">
+                              {activeOffice.break_start_time} – {activeOffice.break_end_time}
+                            </span>
+                          ) : (
+                            <span className="text-amber-600 font-semibold">Not configured</span>
+                          )}
+                        </p>
+                        <p><span className="font-semibold text-slate-500">Break Allowance:</span> <span className="font-mono font-bold text-slate-900">60 mins (Fixed)</span></p>
+                        <p><span className="font-semibold text-slate-500">Grace Period:</span> <span className="font-mono font-bold text-slate-900">{activeOffice.grace_period ?? activeOffice.break_grace_period_minutes ?? 15} mins</span></p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer matching Admin View Card */}
+                <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedOfficeId('');
+                      setIsEditingOffice(false);
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 border border-slate-300 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingOffice(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm cursor-pointer"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    <span>Edit / Calibrate Office</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <form onSubmit={handleSaveCalibration} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+                <div className="p-6 space-y-5 overflow-y-auto flex-1">
+                  {Object.keys(mainErrors).length > 0 && (
+                    <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-semibold flex items-center gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                      <span>Please correct the errors in the highlighted fields below before saving.</span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Section 1: Office Details & GPS Geofence */}
             <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-6 space-y-4">
               <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
@@ -1078,36 +1355,50 @@ export const GeofenceCalibration: React.FC = () => {
                 />
               </div>
 
-              {/* Break Allowance & Grace Period */}
+              {/* Break Schedule (Fixed 60m) & Grace Period */}
               <div className="p-3 bg-blue-50/50 rounded-xl border border-blue-100 space-y-3">
-                <div>
-                  <label className="block text-slate-800 font-bold uppercase tracking-wider text-[10px] mb-1">
-                    Break Allowance (Minutes) *
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min="0"
-                      max="480"
-                      required
-                      value={breakAllowance}
-                      onChange={(e) => {
-                        setBreakAllowance(parseInt(e.target.value) || 0);
-                        if (mainErrors.breakMin) setMainErrors((p) => { const n = { ...p }; delete n.breakMin; return n; });
-                      }}
-                      className={`w-24 px-3 py-1.5 bg-white border rounded-lg text-xs font-bold text-slate-900 font-mono ${mainErrors.breakMin ? 'border-rose-500' : 'border-slate-300'
-                        }`}
-                    />
-                    <span className="text-xs text-slate-600 font-medium">Minutes (Standard: 60 min)</span>
-                  </div>
-                  {mainErrors.breakMin ? (
-                    <span className="text-[10px] text-rose-600 font-semibold mt-1 block">{mainErrors.breakMin}</span>
-                  ) : (
-                    <p className="text-[10px] text-slate-500 mt-1">
-                      Allowed break duration displayed on employee mobile timer.
-                    </p>
-                  )}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-800 font-bold uppercase tracking-wider text-[10px]">
+                    Scheduled Break Window *
+                  </span>
+                  <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full text-[10px] font-bold">
+                    60 mins (Fixed)
+                  </span>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <ClockTimePicker
+                    label="Break Start Time"
+                    required
+                    value={breakStartTime}
+                    onChange={(display12h) => {
+                      setBreakStartTime(display12h);
+                      const mins = parseTimeToMinutes(display12h);
+                      if (mins !== null) {
+                        setBreakEndTime(formatMinutesTo12h(mins + 60));
+                      }
+                      if (mainErrors.breakWindow) setMainErrors((p) => { const n = { ...p }; delete n.breakWindow; return n; });
+                    }}
+                    error={mainErrors.breakWindow}
+                  />
+                  <ClockTimePicker
+                    label="Break End Time"
+                    required
+                    value={breakEndTime}
+                    onChange={(display12h) => {
+                      setBreakEndTime(display12h);
+                      if (mainErrors.breakWindow) setMainErrors((p) => { const n = { ...p }; delete n.breakWindow; return n; });
+                    }}
+                    error={mainErrors.breakWindow}
+                  />
+                </div>
+                {mainErrors.breakWindow ? (
+                  <span className="text-[10px] text-rose-600 font-semibold block">{mainErrors.breakWindow}</span>
+                ) : (
+                  <p className="text-[10px] text-slate-500">
+                    Must span exactly 60 minutes inside the office shift window.
+                  </p>
+                )}
 
                 <div>
                   <label className="block text-slate-800 font-bold uppercase tracking-wider text-[10px] mb-1">
@@ -1151,24 +1442,35 @@ export const GeofenceCalibration: React.FC = () => {
 
               <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
                 <Info className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                <span>
-                  <strong>Automatic Alert Rule:</strong> Any employee whose total break duration exceeds <strong>{excessBreakThreshold} minutes</strong> will immediately trigger the high-priority banner on the Live Attendance Dashboard.
-                </span>
+                  <span>
+                    <strong>Automatic Alert Rule:</strong> Any employee whose total break duration exceeds <strong>{excessBreakThreshold} minutes</strong> will immediately trigger the high-priority banner on the Live Attendance Dashboard.
+                  </span>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Submit Button */}
-          <div className="flex justify-end pt-2">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-2 px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold rounded-xl text-xs sm:text-sm shadow-md shadow-indigo-950/20 transition cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              <span>Save & Apply Calibration to {officeName}</span>
-            </button>
+                {/* Footer */}
+                <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingOffice(false)}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 border border-slate-300 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Back to Details
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-2 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold rounded-xl text-xs shadow-sm transition cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Save &amp; Apply Calibration</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
-        </form>
+        </div>
       )}
 
       {/* ========================================================================= */}
@@ -1504,32 +1806,48 @@ export const GeofenceCalibration: React.FC = () => {
                 />
               </div>
 
-              {/* Separate Break Allowance & Grace Period */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
-                    Break Allowance (Minutes) *
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="480"
-                    required
-                    value={newBreakAllowance}
-                    onChange={(e) => {
-                      setNewBreakAllowance(parseInt(e.target.value) || 0);
-                      if (modalErrors.breakMin) setModalErrors((p) => { const n = { ...p }; delete n.breakMin; return n; });
-                    }}
-                    placeholder="60"
-                    className={`w-full px-3 py-2 bg-white border rounded-lg font-mono text-xs ${modalErrors.breakMin ? 'border-rose-500' : 'border-slate-300'
-                      }`}
-                  />
-                  {modalErrors.breakMin ? (
-                    <span className="text-[10px] text-rose-600 font-semibold mt-1 block">{modalErrors.breakMin}</span>
-                  ) : (
-                    <span className="text-[10px] text-slate-400">Standard allowance: 60m</span>
-                  )}
+              {/* Scheduled 60-Min Break Window & Grace Period */}
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-700 font-bold uppercase tracking-wider text-[10px]">
+                    Scheduled Break Window *
+                  </span>
+                  <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full text-[10px] font-bold">
+                    60 mins (Fixed)
+                  </span>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <ClockTimePicker
+                    label="Break Start Time"
+                    required
+                    value={newBreakStartTime}
+                    onChange={(display12h) => {
+                      setNewBreakStartTime(display12h);
+                      const mins = parseTimeToMinutes(display12h);
+                      if (mins !== null) {
+                        setNewBreakEndTime(formatMinutesTo12h(mins + 60));
+                      }
+                      if (modalErrors.breakWindow) setModalErrors((p) => { const n = { ...p }; delete n.breakWindow; return n; });
+                    }}
+                    error={modalErrors.breakWindow}
+                  />
+                  <ClockTimePicker
+                    label="Break End Time"
+                    required
+                    value={newBreakEndTime}
+                    onChange={(display12h) => {
+                      setNewBreakEndTime(display12h);
+                      if (modalErrors.breakWindow) setModalErrors((p) => { const n = { ...p }; delete n.breakWindow; return n; });
+                    }}
+                    error={modalErrors.breakWindow}
+                  />
+                </div>
+                {modalErrors.breakWindow ? (
+                  <span className="text-[10px] text-rose-600 font-semibold block">{modalErrors.breakWindow}</span>
+                ) : (
+                  <span className="text-[10px] text-slate-400 block">Must span exactly 60 minutes within the shift window.</span>
+                )}
 
                 <div>
                   <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
@@ -1552,7 +1870,7 @@ export const GeofenceCalibration: React.FC = () => {
                   {modalErrors.graceMin ? (
                     <span className="text-[10px] text-rose-600 font-semibold mt-1 block">{modalErrors.graceMin}</span>
                   ) : (
-                    <span className="text-[10px] text-amber-700 font-medium">Alert threshold: {Number(newBreakAllowance) + Number(newGracePeriod)}m</span>
+                    <span className="text-[10px] text-amber-700 font-medium">Alert threshold: {60 + Number(newGracePeriod)}m</span>
                   )}
                 </div>
               </div>
@@ -1643,6 +1961,250 @@ export const GeofenceCalibration: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Registered Employees Modal */}
+      {isEmployeesModalOpen && activeOffice && (() => {
+        const officeEmployees = employees.filter(
+          (e) => e.office_id === activeOffice.id || (e as any).emp_official_id === activeOffice.id
+        );
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden animate-fade-in">
+              <div className="px-6 py-4 bg-gradient-to-r from-[#0D1B2A] to-[#1B263B] text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-300 flex-shrink-0">
+                    <Users className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-sm sm:text-base truncate">
+                      Registered Employees — {activeOffice.office_name}
+                    </h3>
+                    <p className="text-[11px] text-slate-300 font-mono">
+                      {activeOffice.office_code ? `${activeOffice.office_code} • ` : ''}
+                      Total Staff: {officeEmployees.length}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsEmployeesModalOpen(false)}
+                  className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1">
+                {officeEmployees.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    No employees are currently registered in this office.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                    {officeEmployees.map((emp) => {
+                      const photoUrl = (emp as any).emp_photo_url || (emp as any).photo_url;
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          onClick={() => {
+                            setGlobalOfficeId(activeOffice.id);
+                            setIsEmployeesModalOpen(false);
+                            onNavigate?.('employees');
+                          }}
+                          className="w-full text-left p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer group"
+                          title="Open Employees Directory"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-full bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center overflow-hidden flex-shrink-0 border border-slate-200">
+                              {photoUrl ? (
+                                <img
+                                  src={photoUrl}
+                                  alt={emp.full_name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                emp.full_name.charAt(0)
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs text-slate-900 truncate group-hover:text-blue-700">
+                                {emp.full_name}
+                              </p>
+                              <p className="text-[11px] text-slate-500 font-mono truncate">
+                                {emp.employee_code || '—'} &bull; {emp.designation || 'Staff'}
+                              </p>
+                              <p className="text-[10px] text-slate-400 truncate">{emp.email}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                emp.status === 'active'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}
+                            >
+                              {emp.status === 'active' ? 'Active' : 'Suspended'}
+                            </span>
+                            <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGlobalOfficeId(activeOffice.id);
+                    setIsEmployeesModalOpen(false);
+                    onNavigate?.('employees');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                >
+                  <span>Go to Employees Page</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsEmployeesModalOpen(false)}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Registered Admins Modal */}
+      {isAdminsModalOpen && activeOffice && (() => {
+        const officeAdmins = admins.filter(
+          (a) =>
+            a.role !== 'super_admin' &&
+            ((Array.isArray(a.assigned_office_ids) && a.assigned_office_ids.includes(activeOffice.id)) ||
+              (a as any).office_id === activeOffice.id ||
+              (a as any).emp_official_id === activeOffice.id)
+        );
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden animate-fade-in">
+              <div className="px-6 py-4 bg-gradient-to-r from-[#0D1B2A] to-[#1B263B] text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-300 flex-shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-sm sm:text-base truncate">
+                      Registered Admins — {activeOffice.office_name}
+                    </h3>
+                    <p className="text-[11px] text-slate-300 font-mono">
+                      {activeOffice.office_code ? `${activeOffice.office_code} • ` : ''}
+                      Assigned Admins: {officeAdmins.length}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAdminsModalOpen(false)}
+                  className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1">
+                {officeAdmins.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    <ShieldCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    No admins are currently assigned to this office.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                    {officeAdmins.map((adm) => {
+                      const photoUrl = (adm as any).emp_photo_url || (adm as any).photo_url;
+                      return (
+                        <button
+                          key={adm.id}
+                          type="button"
+                          onClick={() => {
+                            setIsAdminsModalOpen(false);
+                            onNavigate?.('superadmin_admins');
+                          }}
+                          className="w-full text-left p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer group"
+                          title="Open Admin Management"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center overflow-hidden flex-shrink-0 border border-indigo-200">
+                              {photoUrl ? (
+                                <img
+                                  src={photoUrl}
+                                  alt={adm.full_name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                adm.full_name.charAt(0)
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs text-slate-900 truncate group-hover:text-indigo-700">
+                                {adm.full_name}
+                              </p>
+                              <p className="text-[11px] text-slate-500 font-mono truncate">
+                                {(adm as any).employee_code || 'ADMIN'} &bull; {(adm as any).designation || 'Office Admin'}
+                              </p>
+                              <p className="text-[10px] text-slate-400 truncate">{adm.email}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                adm.status === 'active'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}
+                            >
+                              {adm.status === 'active' ? 'Active' : 'Suspended'}
+                            </span>
+                            <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-600" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAdminsModalOpen(false);
+                    onNavigate?.('superadmin_admins');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                >
+                  <span>Go to Admin Management</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAdminsModalOpen(false)}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -37,10 +37,41 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleMobileSidebar }) =
   } = useApp();
 
   const userAny = currentUser as any;
+  const rawAssignedIds: string[] = Array.isArray(currentUser?.assigned_office_ids)
+    ? currentUser!.assigned_office_ids
+    : userAny?.emp_official_id
+      ? [userAny.emp_official_id]
+      : userAny?.office_id
+        ? [userAny.office_id]
+        : [];
+  const assignedOfficeIds = Array.from(new Set(rawAssignedIds.filter(Boolean)));
+  const profileOffices: any[] = Array.isArray(userAny?.assigned_offices)
+    ? userAny.assigned_offices
+    : [];
+  const adminAssignedOffices = assignedOfficeIds.map((id, idx) => {
+    const matched = offices.find((o) => o.id === id);
+    if (matched) return matched;
+    const fromProfile = profileOffices.find((o) => (o.id || o.office_id) === id);
+    if (fromProfile) {
+      return {
+        id,
+        office_name: fromProfile.office_name || fromProfile.name || `Office ${idx + 1}`,
+        office_code: fromProfile.office_code || fromProfile.code || '',
+      };
+    }
+    return {
+      id,
+      office_name:
+        (idx === 0 && (userAny?.assigned_office_name || userAny?.office_name)) ||
+        `Office (${id.slice(0, 6)})`,
+      office_code:
+        (idx === 0 && (userAny?.assigned_office_code || userAny?.office_code)) || '',
+    };
+  });
   const primaryAssignedOfficeId =
     selectedOfficeId !== 'all'
       ? selectedOfficeId
-      : currentUser?.assigned_office_ids?.[0] || '';
+      : assignedOfficeIds[0] || '';
   const selectedOffice = offices.find((o) => o.id === primaryAssignedOfficeId);
   const resolvedAssignedOfficeLabel =
     selectedOffice?.office_name ||
@@ -49,6 +80,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleMobileSidebar }) =
     userAny?.assigned_office_code ||
     userAny?.office_code ||
     (primaryAssignedOfficeId ? primaryAssignedOfficeId : 'Assigned Office');
+  const adminDesignation =
+    userAny?.emp_desig || userAny?.designation || 'Office Admin';
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -241,53 +274,73 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleMobileSidebar }) =
             <Menu className="w-5 h-5" />
           </button>
 
-          {/* Office Selection Filter */}
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-slate-100 text-slate-700 hidden sm:flex">
+          {/* Office & User Context */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-2 rounded-lg bg-slate-100 text-slate-700 hidden sm:flex flex-shrink-0">
               <Building2 className="w-4 h-4 text-blue-600" />
             </div>
 
-            <div className="flex flex-col">
-              <div className="flex items-center gap-1.5">
-                <span className="hidden md:inline text-[11px] font-bold text-blue-700 tracking-tight">
-                  Attendance Tracker by TJB
-                </span>
-                <span className="hidden md:inline text-slate-300">&bull;</span>
+            {isSuperAdmin ? (
+              <div className="flex flex-col min-w-0">
                 <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  {isSuperAdmin ? 'Office Jurisdiction' : 'Assigned Office'}
+                  Office
                 </label>
+                <select
+                  value={selectedOfficeId}
+                  onChange={(e) => setSelectedOfficeId(e.target.value)}
+                  className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent py-0.5 pr-6 cursor-pointer focus:outline-none hover:text-blue-600 transition"
+                >
+                  <option value="all">All Offices</option>
+                  {offices.map((off) => (
+                    <option key={off.id} value={off.id}>
+                      {off.office_code ? `${off.office_code} — ${off.office_name}` : off.office_name}
+                    </option>
+                  ))}
+                </select>
               </div>
+            ) : (
+              <div className="flex flex-col min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[160px] sm:max-w-xs">
+                    {currentUser?.full_name}
+                  </span>
+                  <span className="text-slate-300">&bull;</span>
+                  <span className="text-[11px] font-semibold text-blue-700 truncate">
+                    {adminDesignation}
+                  </span>
+                </div>
 
-              {isSuperAdmin ? (
-                <div className="relative">
+                {adminAssignedOffices.length > 1 ? (
                   <select
-                    value={selectedOfficeId}
+                    value={
+                      selectedOfficeId === 'all' ||
+                      adminAssignedOffices.some((o) => o.id === selectedOfficeId)
+                        ? selectedOfficeId
+                        : 'all'
+                    }
                     onChange={(e) => setSelectedOfficeId(e.target.value)}
-                    className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent py-0.5 pr-6 cursor-pointer focus:outline-none hover:text-blue-600 transition"
+                    className="text-xs font-semibold text-slate-600 bg-transparent py-0.5 pr-5 cursor-pointer focus:outline-none hover:text-blue-600 transition max-w-[240px] sm:max-w-sm truncate"
                   >
-                    <option value="all">Global (All Offices / Sub-divisions)</option>
-                    {offices.map((off) => (
+                    <option value="all">All Assigned Offices</option>
+                    {adminAssignedOffices.map((off) => (
                       <option key={off.id} value={off.id}>
-                        {off.office_name}
+                        {off.office_code
+                          ? `${off.office_code} — ${off.office_name}`
+                          : off.office_name}
                       </option>
                     ))}
                   </select>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-800">
-                  <span className="truncate max-w-[200px] sm:max-w-xs">
-                    {resolvedAssignedOfficeLabel}
+                ) : (
+                  <span className="text-xs font-medium text-slate-600 truncate max-w-[220px] sm:max-w-sm">
+                    {adminAssignedOffices[0]
+                      ? adminAssignedOffices[0].office_code
+                        ? `${adminAssignedOffices[0].office_code} — ${adminAssignedOffices[0].office_name}`
+                        : adminAssignedOffices[0].office_name
+                      : resolvedAssignedOfficeLabel}
                   </span>
-                  <span
-                    title="Restricted strictly to your assigned office"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800"
-                  >
-                    <Lock className="w-2.5 h-2.5" />
-                    Assigned Office
-                  </span>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

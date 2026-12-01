@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   ShieldCheck,
@@ -15,6 +15,9 @@ import {
   Eye,
   EyeOff,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Search,
   Camera,
   Upload,
   Image as ImageIcon,
@@ -27,11 +30,67 @@ import { AdminUser } from '../../types';
 import { compressImageToWebP } from '../../utils/imageCompression';
 
 export const AdminManagement: React.FC = () => {
-  const { admins, offices, employees, addAdmin, updateAdmin, toggleAdminStatus, isSuperAdmin } = useApp();
+  const { admins, offices, employees, selectedOfficeId, addAdmin, updateAdmin, toggleAdminStatus, isSuperAdmin } = useApp();
+
+  const PAGE_SIZE = 10;
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [viewingAdmin, setViewingAdmin] = useState<AdminUser | null>(null);
   const [isViewModalEditing, setIsViewModalEditing] = useState(false);
+
+  const officeScopedAdmins = useMemo(() => {
+    if (!selectedOfficeId || selectedOfficeId === 'all') return admins;
+    return admins.filter((admin) => {
+      const adminAny = admin as any;
+      const assigned = Array.isArray(admin.assigned_office_ids)
+        ? admin.assigned_office_ids
+        : [];
+      return (
+        assigned.includes(selectedOfficeId) ||
+        adminAny.office_id === selectedOfficeId ||
+        adminAny.emp_official_id === selectedOfficeId
+      );
+    });
+  }, [admins, selectedOfficeId]);
+
+  const adminStats = useMemo(() => {
+    const total = officeScopedAdmins.length;
+    const active = officeScopedAdmins.filter((a) => a.status === 'active').length;
+    const suspended = total - active;
+    return { total, active, suspended };
+  }, [officeScopedAdmins]);
+
+  const filteredAdmins = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return officeScopedAdmins.filter((admin) => {
+      const adminAny = admin as any;
+      if (q) {
+        const matches =
+          (admin.full_name || '').toLowerCase().includes(q) ||
+          (admin.email || '').toLowerCase().includes(q) ||
+          (adminAny.employee_code || '').toLowerCase().includes(q) ||
+          (adminAny.emp_phone || '').includes(q);
+        if (!matches) return false;
+      }
+      if (statusFilter === 'active' && admin.status !== 'active') return false;
+      if (statusFilter === 'suspended' && admin.status === 'active') return false;
+      return true;
+    });
+  }, [officeScopedAdmins, searchTerm, statusFilter]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter, selectedOfficeId]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredAdmins.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedAdmins = filteredAdmins.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE
+  );
 
   const getOfficeEmployeeCount = (officeId: string) =>
     employees.filter(
@@ -401,13 +460,103 @@ export const AdminManagement: React.FC = () => {
         </button>
       </div>
 
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600 flex-shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Total Admins
+            </p>
+            <p className="text-xl font-extrabold text-slate-900 font-mono">
+              {adminStats.total}
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600 flex-shrink-0">
+            <UserCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Active Admins
+            </p>
+            <p className="text-xl font-extrabold text-emerald-700 font-mono">
+              {adminStats.active}
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-rose-50 text-rose-600 flex-shrink-0">
+            <UserX className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Suspended
+            </p>
+            <p className="text-xl font-extrabold text-rose-700 font-mono">
+              {adminStats.suspended}
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Admins Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="font-bold text-slate-900 text-sm sm:text-base">
-            System Administrators ({admins.length})
-          </h3>
-          <span className="text-xs text-slate-500">RBAC Enforced</span>
+        <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+              System Administrators ({filteredAdmins.length}
+              {filteredAdmins.length !== admins.length ? ` of ${admins.length}` : ''})
+            </h3>
+            <span className="text-xs text-slate-500">RBAC Enforced</span>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative min-w-[240px] flex-1 max-w-md">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search by name, email, code, phone..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:bg-white transition"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-slate-500 font-medium">Status:</span>
+                {(['all', 'active', 'suspended'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition cursor-pointer ${
+                      statusFilter === st
+                        ? 'bg-navy-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -422,14 +571,16 @@ export const AdminManagement: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
-              {admins.length === 0 ? (
+              {filteredAdmins.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="text-center py-10 text-slate-400">
-                    No administrators enrolled yet. Use the &quot;Add New Admin&quot; button above.
+                    {admins.length === 0
+                      ? 'No administrators enrolled yet. Use the "Add New Admin" button above.'
+                      : 'No matching administrators found.'}
                   </td>
                 </tr>
               ) : (
-                admins.map((admin) => {
+                paginatedAdmins.map((admin) => {
                 const isSuper = admin.role === 'super_admin';
                 const isActive = admin.status === 'active';
                 const adminAny = admin as any;
@@ -438,7 +589,11 @@ export const AdminManagement: React.FC = () => {
                   : new Date(admin.created_at).toLocaleDateString();
 
                 return (
-                  <tr key={admin.id} className="hover:bg-slate-50/80 transition">
+                  <tr
+                    key={admin.id}
+                    onClick={() => openViewOrEditModal(admin, false)}
+                    className="hover:bg-slate-50/80 transition cursor-pointer"
+                  >
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-3">
                         <div
@@ -525,6 +680,42 @@ export const AdminManagement: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination (10 per page) */}
+        {filteredAdmins.length > PAGE_SIZE && (
+          <div className="px-6 py-3.5 border-t border-slate-100 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <span className="text-slate-500 font-medium">
+              Showing{' '}
+              <strong className="text-slate-800">
+                {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredAdmins.length)}
+              </strong>{' '}
+              of <strong className="text-slate-800">{filteredAdmins.length}</strong> administrators
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage === 1}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Prev</span>
+              </button>
+              <span className="px-2.5 py-1 font-mono font-bold text-slate-700">
+                Page {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage === totalPages}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Add New Admin Modal */}

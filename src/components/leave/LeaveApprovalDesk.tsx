@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -38,6 +39,14 @@ export const LeaveApprovalDesk: React.FC = () => {
       return leave.status === statusFilter;
     });
   }, [filteredLeaveRequests, employees, searchTerm, statusFilter]);
+
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter]);
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(displayLeaves.length / PAGE_SIZE)));
+  const paginatedLeaves = displayLeaves.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const pendingCount = filteredLeaveRequests.filter((l) => l.status === 'pending').length;
   const approvedCount = filteredLeaveRequests.filter((l) => l.status === 'approved').length;
@@ -159,7 +168,7 @@ export const LeaveApprovalDesk: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                displayLeaves.map((leave) => {
+                paginatedLeaves.map((leave) => {
                   const emp = employees.find((e) => e.id === leave.employee_id);
                   const isPending = leave.status === 'pending';
                   const isApproved = leave.status === 'approved';
@@ -293,6 +302,13 @@ export const LeaveApprovalDesk: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={displayLeaves.length}
+          pageSize={PAGE_SIZE}
+          currentPage={safePage}
+          onPageChange={setCurrentPage}
+          itemLabel="leave requests"
+        />
       </div>
 
       {/* Mandatory Rejection Reason Modal */}

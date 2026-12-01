@@ -5,7 +5,6 @@ import {
   Users,
   CalendarCheck,
   Briefcase,
-  Clock,
   BarChart3,
   ShieldCheck,
   MapPin,
@@ -15,19 +14,23 @@ import {
   Calendar,
   LogOut,
   Megaphone,
+  Clock,
+  ClipboardCheck,
 } from 'lucide-react';
 
 export type ActiveTab =
   | 'dashboard'
+  | 'attendance'
   | 'employees'
   | 'leave'
   | 'outduty'
-  | 'corrections'
+  | 'overtime'
   | 'reports'
   | 'announcements'
   | 'holidays'
   | 'superadmin_admins'
   | 'superadmin_geofence'
+  | 'superadmin_holidays'
   | 'superadmin_override'
   | 'superadmin_audit';
 
@@ -48,14 +51,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     isSuperAdmin,
     filteredLeaveRequests,
     filteredOfficialDutyRequests,
-    filteredCorrections,
     excessBreakEmployees,
     logout,
   } = useApp();
 
   const pendingLeaves = filteredLeaveRequests.filter((l) => l.status === 'pending').length;
   const pendingDuties = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'pending').length;
-  const pendingCorrections = filteredCorrections.filter((c) => c.status === 'pending').length;
   const excessBreakCount = excessBreakEmployees.length;
 
   const handleSelectTab = (tab: ActiveTab) => {
@@ -79,18 +80,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         {/* Brand Header */}
         <div className="h-16 px-5 flex items-center gap-3 border-b border-[#1B263B] bg-[#091420]">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-sky-400 p-0.5 shadow-md shadow-blue-950 flex-shrink-0">
-            <div className="w-full h-full bg-[#0D1B2A] rounded-[10px] flex items-center justify-center">
-              <Building2 className="w-5 h-5 text-sky-400" />
-            </div>
+          <div className="w-9 h-9 rounded-xl bg-white/10 p-0.5 shadow-md shadow-blue-950 flex-shrink-0 overflow-hidden">
+            <img
+              src="/app_logo.png"
+              alt="Attendance Tracker"
+              className="w-full h-full object-contain rounded-[10px]"
+            />
           </div>
-          <div className="overflow-hidden">
-            <h1 className="font-bold text-sm text-white tracking-tight truncate leading-tight">
-              Attendance Tracker by TJB
+          <div className="min-w-0">
+            <h1 className="font-bold text-sm text-white tracking-tight leading-tight break-words">
+              Attendance Tracker
             </h1>
-            <p className="text-[10px] text-sky-400 font-medium tracking-wide uppercase truncate">
-              Attendance Management Portal
-            </p>
           </div>
         </div>
 
@@ -118,6 +118,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {excessBreakCount}
                   </span>
                 )}
+              </button>
+
+              <button
+                onClick={() => handleSelectTab('attendance')}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${activeTab === 'attendance'
+                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/30'
+                    : 'text-slate-300 hover:bg-[#1B263B] hover:text-white'
+                  }`}
+              >
+                <div className="flex items-center gap-3">
+                  <ClipboardCheck className="w-4 h-4 text-cyan-400" />
+                  <span>Attendance</span>
+                </div>
               </button>
 
               <button
@@ -160,7 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <div className="flex items-center gap-3">
                   <Briefcase className="w-4 h-4 text-blue-400" />
-                  <span>Office Out Duty</span>
+                  <span>Field Work Verification</span>
                 </div>
                 {pendingDuties > 0 && (
                   <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-500 text-white">
@@ -170,21 +183,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
 
               <button
-                onClick={() => handleSelectTab('corrections')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${activeTab === 'corrections'
+                onClick={() => handleSelectTab('overtime')}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${activeTab === 'overtime'
                     ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/30'
                     : 'text-slate-300 hover:bg-[#1B263B] hover:text-white'
                   }`}
               >
                 <div className="flex items-center gap-3">
                   <Clock className="w-4 h-4 text-amber-400" />
-                  <span>Corrections Desk</span>
+                  <span>Overtime Queue</span>
                 </div>
-                {pendingCorrections > 0 && (
-                  <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-600 text-white">
-                    {pendingCorrections}
-                  </span>
-                )}
               </button>
 
               <button
@@ -263,6 +271,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
 
                 <button
+                  onClick={() => handleSelectTab('superadmin_holidays')}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${activeTab === 'superadmin_holidays'
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-950/40'
+                      : 'text-slate-300 hover:bg-[#1B263B] hover:text-white'
+                    }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Calendar className="w-4 h-4 text-emerald-400" />
+                    <span>Manage Holiday Calendar</span>
+                  </div>
+                </button>
+
+                <button
                   onClick={() => handleSelectTab('superadmin_override')}
                   className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${activeTab === 'superadmin_override'
                       ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-950/40'
@@ -301,9 +322,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <LogOut className="w-4 h-4" />
             <span>Sign Out</span>
           </button>
-          <div className="mt-2 text-center text-[10px] text-slate-500 font-medium tracking-wide">
-            Designed and Developed by IT Team, TJB
-          </div>
         </div>
       </aside>
     </>

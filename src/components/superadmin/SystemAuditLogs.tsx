@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   ScrollText,
   Shield,
@@ -44,6 +45,14 @@ export const SystemAuditLogs: React.FC = () => {
     });
   }, [auditLogs, searchTerm, actionFilter]);
 
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, actionFilter]);
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(displayLogs.length / PAGE_SIZE)));
+  const paginatedLogs = displayLogs.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
   const uniqueActions = useMemo(() => {
     return Array.from(new Set(auditLogs.map((l) => l.action)));
   }, [auditLogs]);
@@ -84,7 +93,7 @@ export const SystemAuditLogs: React.FC = () => {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-500">
-            Immutable administrative trails: who approved leaves, verified out-duty intervals, calibrated geofences, and executed overrides.
+            Immutable administrative trails: who approved leaves, verified field work intervals, calibrated geofences, and executed overrides.
           </p>
         </div>
 
@@ -150,7 +159,7 @@ export const SystemAuditLogs: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                displayLogs.map((log) => (
+                paginatedLogs.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-50/80 transition">
                   {/* Timestamp */}
                   <td className="py-3.5 px-4 text-slate-500 whitespace-nowrap">
@@ -207,6 +216,13 @@ export const SystemAuditLogs: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={displayLogs.length}
+          pageSize={PAGE_SIZE}
+          currentPage={safePage}
+          onPageChange={setCurrentPage}
+          itemLabel="audit logs"
+        />
       </div>
     </div>
   );

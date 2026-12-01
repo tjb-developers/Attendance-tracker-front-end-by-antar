@@ -26,7 +26,7 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
         </div>
         <div className="text-center">
           <p className="text-xs font-bold text-slate-800 tracking-wide">{message}</p>
-          <p className="text-[10px] text-slate-400 mt-0.5">Attendance Tracker • TJB</p>
+          <p className="text-[10px] text-slate-400 mt-0.5">Attendance Tracker</p>
         </div>
       </div>
     </div>

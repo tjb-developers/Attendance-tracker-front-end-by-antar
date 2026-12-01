@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
+import { appAlert } from '../components/common/AppDialog';
 import {
   AdminUser,
   AttendanceCorrection,
@@ -99,6 +100,7 @@ interface AppContextType {
   addAnnouncement: (
     announcementData: Omit<Announcement, 'id' | 'created_at'>
   ) => Promise<boolean>;
+  updateAnnouncement: (id: string, announcementData: Partial<Announcement>) => Promise<boolean>;
   deleteAnnouncement: (id: string) => Promise<boolean>;
 
   updateProfile: (profileData: {
@@ -138,6 +140,8 @@ interface AppContextType {
       standard_break_allowance_minutes?: number;
       break_allowance?: number;
       break_allowence?: number;
+      break_start_time?: string | null;
+      break_end_time?: string | null;
       break_grace_period_minutes?: number;
       grace_period?: number;
       office_grace_period?: number;
@@ -158,11 +162,19 @@ interface AppContextType {
   rejectCorrection: (corrId: string, rejectionReason: string) => Promise<boolean>;
 
   overrideAttendanceSession: (
-    sessionId: string,
+    sessionId: string | null,
     overrides: {
-      check_in_time?: string;
+      employee_id?: string;
+      office_id?: string;
+      attendance_date?: string;
+      check_in_time?: string | null;
       check_out_time?: string | null;
-      active_status?: AttendanceSession['active_status'];
+      active_status?: AttendanceSession['active_status'] | 'absent' | 'on_leave';
+      status?: 'working' | 'on_break' | 'on_official_work' | 'checked_out' | 'absent' | 'on_leave';
+      leave_type?: string;
+      leave_reason?: string;
+      office_working_minutes?: number;
+      approved_official_work_minutes?: number;
       confirmed_working_minutes?: number;
       actual_break_minutes?: number;
       admin_remarks: string;
@@ -172,6 +184,7 @@ interface AppContextType {
   // Filtered views based on selected office
   filteredEmployees: Employee[];
   filteredSessions: AttendanceSession[];
+  fetchSessionsByDate: (dateIso: string) => Promise<AttendanceSession[]>;
   filteredLeaveRequests: LeaveRequest[];
   filteredOfficialDutyRequests: OfficialDutyRequest[];
   filteredCorrections: AttendanceCorrection[];
@@ -181,15 +194,22 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 // Convert any time string into an unambiguous ISO-8601 timestamptz string for PostgreSQL
-function toUtcIsoTimestamp(val: any, defaultH = 10, defaultM = 0): string {
+function toIst24HourHHMM(val: any, defaultH = 10, defaultM = 0): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
   if (!val) {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `2000-01-01T${pad(defaultH)}:${pad(defaultM)}:00Z`;
+    return `${pad(defaultH)}:${pad(defaultM)}`;
   }
   const s = String(val).trim();
   if (s.includes('T')) {
     const d = new Date(s);
-    if (!isNaN(d.getTime())) return d.toISOString();
+    if (!isNaN(d.getTime())) {
+      return d.toLocaleTimeString('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
   }
   const match = s.match(/^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*(AM|PM)?$/i);
   if (match) {
@@ -198,11 +218,9 @@ function toUtcIsoTimestamp(val: any, defaultH = 10, defaultM = 0): string {
     const modifier = match[4] ? match[4].toUpperCase() : null;
     if (modifier === 'PM' && h < 12) h += 12;
     if (modifier === 'AM' && h === 12) h = 0;
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `2000-01-01T${pad(h)}:${pad(m)}:00Z`;
+    return `${pad(h)}:${pad(m)}`;
   }
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `2000-01-01T${pad(defaultH)}:${pad(defaultM)}:00Z`;
+  return `${pad(defaultH)}:${pad(defaultM)}`;
 }
 
 function to12HourDisplay(val: any, defaultH = 10, defaultM = 0, defaultAmPm = 'AM'): string {
@@ -214,8 +232,15 @@ function to12HourDisplay(val: any, defaultH = 10, defaultM = 0, defaultAmPm = 'A
   if (s.includes('T')) {
     const d = new Date(s);
     if (!isNaN(d.getTime())) {
-      let h = d.getUTCHours();
-      const m = d.getUTCMinutes();
+      const istTime = d.toLocaleTimeString('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const [hStr, mStr] = istTime.split(':');
+      let h = parseInt(hStr, 10) || 0;
+      const m = parseInt(mStr, 10) || 0;
       const ampm = h >= 12 ? 'PM' : 'AM';
       h = h % 12;
       h = h ? h : 12;
@@ -287,6 +312,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const reason = h.holiday_reason || h.holiday_name || 'Holiday';
+    let rawOfficeIds: any[] = [];
+    if (Array.isArray(h.office_ids)) {
+      rawOfficeIds = h.office_ids;
+    } else if (typeof h.office_ids === 'string' && h.office_ids.trim()) {
+      try {
+        const parsedIds = JSON.parse(h.office_ids);
+        rawOfficeIds = Array.isArray(parsedIds) ? parsedIds : h.office_ids.split(',');
+      } catch {
+        rawOfficeIds = h.office_ids.split(',');
+      }
+    } else if (Array.isArray(h.offices)) {
+      rawOfficeIds = h.offices;
+    } else if (h.office_id) {
+      rawOfficeIds = [h.office_id];
+    } else if (h.emp_official_id) {
+      rawOfficeIds = [h.emp_official_id];
+    }
+    const normalizedOfficeIds: string[] = Array.from(
+      new Set(
+        rawOfficeIds
+          .map((item) =>
+            typeof item === 'string'
+              ? item.trim()
+              : item?.office_id || item?.id || ''
+          )
+          .filter(Boolean)
+      )
+    );
 
     return {
       ...h,
@@ -301,7 +354,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       year: yearNum,
       'no._of_holiday_current_year': h['no._of_holiday_current_year'] ?? null,
       holiday_type: (h.holiday_type || 'gazetted') as any,
-      office_id: h.office_id ?? null,
+      office_id: h.office_id ?? normalizedOfficeIds[0] ?? null,
+      office_ids: normalizedOfficeIds,
+      offices_count: h.offices_count ?? normalizedOfficeIds.length,
       description: h.description ?? null,
       created_at: h.created_at || new Date().toISOString(),
     };
@@ -311,9 +366,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const extractArray = <T,>(payload: any): T[] => {
     if (Array.isArray(payload)) return payload;
     if (Array.isArray(payload?.data)) return payload.data;
+    if (Array.isArray(payload?.announcements)) return payload.announcements;
+    if (Array.isArray(payload?.items)) return payload.items;
+    if (Array.isArray(payload?.rows)) return payload.rows;
+    if (Array.isArray(payload?.results)) return payload.results;
     if (Array.isArray(payload?.offices)) return payload.offices;
     if (Array.isArray(payload?.holidays)) return payload.holidays;
-    if (Array.isArray(payload?.announcements)) return payload.announcements;
+    if (Array.isArray(payload?.data?.announcements)) return payload.data.announcements;
+    if (Array.isArray(payload?.data?.items)) return payload.data.items;
+    if (Array.isArray(payload?.data?.rows)) return payload.data.rows;
+    const firstArray =
+      payload && typeof payload === 'object'
+        ? Object.values(payload).find(Array.isArray)
+        : undefined;
+    if (Array.isArray(firstArray)) return firstArray as T[];
     return [];
   };
 
@@ -353,18 +419,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       radius_meters: isNaN(radius) ? 100 : radius,
       geofence_radius: isNaN(radius) ? 100 : radius,
       shift_start_time: to12HourDisplay(o.shift_start_time || o.office_start_time, 10, 0, 'AM'),
-      office_start_time: to12HourDisplay(o.office_start_time || o.shift_start_time, 10, 0, 'AM'),
+      office_start_time: to12HourDisplay(o.shift_start_time || o.office_start_time, 10, 0, 'AM'),
       shift_end_time: to12HourDisplay(o.shift_end_time || o.office_end_time, 5, 30, 'PM'),
-      office_end_time: to12HourDisplay(o.office_end_time || o.shift_end_time, 5, 30, 'PM'),
-      standard_break_allowance_minutes: Number(
-        o.standard_break_allowance_minutes ?? o.break_allowance ?? o.break_allowence ?? 60
-      ),
-      break_allowance: Number(
-        o.break_allowance ?? o.break_allowence ?? o.standard_break_allowance_minutes ?? 60
-      ),
-      break_allowence: Number(
-        o.break_allowence ?? o.break_allowance ?? o.standard_break_allowance_minutes ?? 60
-      ),
+      office_end_time: to12HourDisplay(o.shift_end_time || o.office_end_time, 5, 30, 'PM'),
+      break_start_time: o.break_start_time ? to12HourDisplay(o.break_start_time, 1, 0, 'PM') : null,
+      break_end_time: o.break_end_time ? to12HourDisplay(o.break_end_time, 2, 0, 'PM') : null,
+      standard_break_allowance_minutes: 60,
+      break_allowance: 60,
+      break_allowence: 60,
       break_grace_period_minutes: Number(
         o.break_grace_period_minutes ?? o.grace_period ?? o.office_grace_period ?? 15
       ),
@@ -380,6 +442,99 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   };
 
+  const normalizeSession = (s: any, staffList: Employee[] = []): AttendanceSession => {
+    const empId = s.employee_id || s.emp_id || '';
+    const emp = staffList.find((e) => e.id === empId);
+    const checkIn = s.check_in_time || s.check_in_at || null;
+    const checkOut = s.check_out_time || s.check_out_at || null;
+    const rawStatus = String(
+      s.active_status || s.attendance_status || s.status || ''
+    ).toLowerCase();
+
+    let activeStatus: any = rawStatus || 'absent';
+    const isBreakOpen = Boolean(s.on_break || (s.break_start_at && !s.break_end_at));
+    const isVisitOpen = Boolean(s.on_official_work || (s.office_visit_start_at && !s.office_visit_end_at));
+    if (checkIn) {
+      activeStatus = checkOut
+        ? 'checked_out'
+        : isBreakOpen
+          ? 'on_break'
+          : isVisitOpen
+            ? 'on_official_work'
+            : 'working';
+    } else if (rawStatus === 'in_progress') {
+      activeStatus = isBreakOpen ? 'on_break' : isVisitOpen ? 'on_official_work' : 'working';
+    } else if (rawStatus === 'present' || rawStatus === 'weekly_off_worked' || rawStatus === 'holiday_worked') {
+      activeStatus = checkOut ? 'checked_out' : isBreakOpen ? 'on_break' : isVisitOpen ? 'on_official_work' : 'working';
+    } else if (
+      rawStatus === 'not_checked_in' ||
+      rawStatus === 'scheduled' ||
+      rawStatus === 'not_joined' ||
+      rawStatus === 'absent'
+    ) {
+      activeStatus = 'absent';
+    } else if (rawStatus === 'on_leave' || rawStatus === 'official_holiday' || rawStatus === 'weekly_off') {
+      activeStatus = rawStatus;
+    }
+
+    const regularMins = Number(
+      s.confirmed_working_minutes ?? s.regular_work_duration ?? s.total_work_duration ?? 0
+    );
+    const activeMins = Number(
+      s.active_working_minutes ?? s.total_work_duration ?? s.regular_work_duration ?? 0
+    );
+
+    return {
+      ...s,
+      id: s.id || s.attendance_id || `${empId}-${s.attendance_date || s.day || 'today'}`,
+      employee_id: empId,
+      office_id: s.office_id || s.actual_office_id || emp?.office_id || '',
+      attendance_date: s.attendance_date || s.day || new Date().toLocaleDateString('en-CA'),
+      check_in_time: checkIn,
+      check_out_time: checkOut,
+      active_status: activeStatus,
+      active_working_minutes: isNaN(activeMins) ? 0 : activeMins,
+      office_working_minutes: Number(s.office_working_minutes ?? regularMins) || 0,
+      actual_break_minutes: Number(s.actual_break_minutes ?? s.break_duration ?? s.break_minutes ?? 0) || 0,
+      break_duration: Number(s.break_duration ?? s.actual_break_minutes ?? s.break_minutes ?? 0) || 0,
+      office_visit_duration: Number(s.office_visit_duration ?? s.approved_official_work_minutes ?? s.pending_official_work_minutes ?? 0) || 0,
+      unapproved_official_work_minutes: Number(s.unapproved_official_work_minutes ?? s.office_visit_duration ?? 0) || 0,
+      pending_official_work_minutes: Number(s.pending_official_work_minutes ?? s.office_visit_duration ?? 0) || 0,
+      approved_official_work_minutes: Number(s.approved_official_work_minutes ?? 0) || 0,
+      confirmed_working_minutes: isNaN(regularMins) ? 0 : regularMins,
+      check_in_distance_meters: s.check_in_distance_meters ?? null,
+      check_in_latitude: s.check_in_latitude ?? null,
+      check_in_longitude: s.check_in_longitude ?? null,
+      total_overtime_duration: Number(s.total_overtime_duration ?? 0) || 0,
+      pending_overtime_minutes: Number(s.pending_overtime_minutes ?? 0) || 0,
+      approved_overtime_minutes: Number(s.approved_overtime_minutes ?? 0) || 0,
+      day_type: s.day_type,
+      has_approved_leave: Boolean(s.has_approved_leave),
+      is_inside_geofence: s.is_inside_geofence ?? true,
+    } as AttendanceSession;
+  };
+
+  const normalizeOfficialDuty = (d: any, staffList: Employee[] = []): OfficialDutyRequest => {
+    const empId = d.employee_id || d.emp_id || '';
+    const emp = staffList.find((e) => e.id === empId);
+    return {
+      ...d,
+      id: d.id || d.duty_id || d.official_duty_id || '',
+      employee_id: empId,
+      office_id: d.office_id || emp?.office_id || '',
+      attendance_date: d.attendance_date || d.duty_date || new Date().toLocaleDateString('en-CA'),
+      start_time: d.start_time || d.duty_start_time || null,
+      end_time: d.end_time || d.duty_end_time || null,
+      duration_minutes: Number(d.duration_minutes ?? d.duration ?? 0) || 0,
+      destination: d.destination || d.location || 'Field Work',
+      reason: d.reason || d.purpose || d.remarks || 'Official field visit',
+      approval_status: (d.approval_status || d.status || 'pending') as any,
+      admin_remarks: d.admin_remarks || d.remarks || d.rejection_reason || null,
+      evidence_latitude: d.evidence_latitude ?? d.lat ?? null,
+      evidence_longitude: d.evidence_longitude ?? d.lng ?? null,
+    } as OfficialDutyRequest;
+  };
+
   const normalizeUser = (u: any): AdminUser & Record<string, any> => ({
     ...u,
     id: u.id || u.user_id || u.emp_id || u.sub || 'usr-default',
@@ -390,17 +545,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     assigned_office_code: u.office_code || u.assigned_office_code || u.office?.office_code || '',
     role: (u.role || u.user_role || 'admin') as any,
     status: (u.status || u.user_status || 'active') as any,
-    assigned_office_ids: Array.isArray(u.assigned_office_ids)
-      ? u.assigned_office_ids
-      : u.office_id
-        ? [u.office_id]
-        : u.emp_official_id
-          ? [u.emp_official_id]
-          : u.office?.office_id
-            ? [u.office.office_id]
-            : u.office?.id
-              ? [u.office.id]
-              : [],
+    assigned_office_ids: Array.from(
+      new Set(
+        (Array.isArray(u.assigned_office_ids)
+          ? u.assigned_office_ids
+          : u.office_id
+            ? [u.office_id]
+            : u.emp_official_id
+              ? [u.emp_official_id]
+              : u.office?.office_id
+                ? [u.office.office_id]
+                : u.office?.id
+                  ? [u.office.id]
+                  : []
+        ).filter(Boolean)
+      )
+    ),
     created_at: u.created_at || new Date().toISOString(),
   });
 
@@ -458,9 +618,47 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       setEmployees(staffOnly);
 
-      // 4. Fetch live attendance sessions
+      // 4. Fetch live attendance sessions (with GET /attendance/calendar today fallback)
       const sessRes = await attendanceApi.getAllSessions({ office_id: selectedOfficeId });
-      const newSessions = extractArray<AttendanceSession>(sessRes.data);
+      let newSessions = extractArray<any>(sessRes.data).map((s) => normalizeSession(s, staffOnly));
+      if ((sessRes.error || newSessions.length === 0) && staffOnly.length > 0) {
+        const todayIso = new Date().toLocaleDateString('en-CA');
+        const targetStaff =
+          selectedOfficeId === 'all'
+            ? staffOnly
+            : staffOnly.filter((e) => e.office_id === selectedOfficeId);
+        const calendarSessions: AttendanceSession[] = [];
+        const batchSize = 8;
+        for (let i = 0; i < targetStaff.length; i += batchSize) {
+          const batch = targetStaff.slice(i, i + batchSize);
+          const results = await Promise.all(
+            batch.map((emp) =>
+              attendanceApi
+                .getCalendar({ emp_id: emp.id, from: todayIso, to: todayIso })
+                .then((r) => ({ emp, r }))
+                .catch(() => null)
+            )
+          );
+          for (const item of results) {
+            if (!item || item.r.error || !Array.isArray(item.r.data?.days)) continue;
+            const dayRow = item.r.data.days[0];
+            if (!dayRow) continue;
+            calendarSessions.push(
+              normalizeSession(
+                {
+                  ...dayRow,
+                  emp_id: item.emp.id,
+                  office_id: dayRow.actual_office_id || dayRow.office_id || item.emp.office_id,
+                },
+                staffOnly
+              )
+            );
+          }
+        }
+        if (calendarSessions.length > 0) {
+          newSessions = calendarSessions;
+        }
+      }
       setSessions(newSessions);
 
       // 5. Fetch leave requests
@@ -476,7 +674,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // 7. Fetch official duties
       const dutyRes = await officialDutiesApi.getAll({ office_id: selectedOfficeId });
       if (dutyRes.data) {
-        setOfficialDutyRequests(extractArray<OfficialDutyRequest>(dutyRes.data));
+        setOfficialDutyRequests(
+          extractArray<any>(dutyRes.data).map((d) => normalizeOfficialDuty(d, staffOnly))
+        );
       }
 
       // 8. Fetch corrections
@@ -488,7 +688,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // 9. Fetch announcements (Admin & Super Admin)
       const annRes = await announcementsApi.getAll({ office_id: selectedOfficeId });
       if (annRes.data) {
-        setAnnouncements(extractArray<Announcement>(annRes.data));
+        setAnnouncements(
+          extractArray<any>(annRes.data).map((a) => ({
+            ...a,
+            id: a.id || a.announcement_id || '',
+            title: a.title || a.announcement_title || '',
+            announcement_title: a.announcement_title || a.title || '',
+            content: a.content ?? a.announcement_text ?? a.text ?? a.description ?? null,
+            announcement_text: a.announcement_text ?? a.content ?? a.text ?? null,
+            pdf_base64: a.pdf_base64 ?? a.announcement_PDF ?? a.announcement_pdf ?? a.pdf_url ?? null,
+            announcement_PDF: a.announcement_PDF ?? a.announcement_pdf ?? a.pdf_url ?? a.pdf_base64 ?? null,
+            pdf_url: a.pdf_url ?? a.announcement_PDF ?? a.announcement_pdf ?? null,
+            type:
+              (a.content ?? a.announcement_text) && (a.announcement_PDF ?? a.pdf_base64 ?? a.pdf_url)
+                ? 'both'
+                : (a.announcement_PDF ?? a.pdf_base64 ?? a.pdf_url)
+                  ? 'pdf'
+                  : 'text',
+            office_id: a.office_id ?? null,
+            created_at: a.created_at || new Date().toISOString(),
+          }))
+        );
       }
 
       // 10. If Super Admin, fetch system audit logs
@@ -506,6 +726,56 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   // On mount: wipe legacy localStorage mock data and authenticate via Bearer token with backend /auth/me
+  const fetchSessionsByDate = async (dateIso: string): Promise<AttendanceSession[]> => {
+    const sessRes = await attendanceApi.getAllSessions({
+      office_id: selectedOfficeId,
+      date: dateIso,
+    });
+    let list = extractArray<any>(sessRes.data).map((s) => normalizeSession(s, employees));
+    if ((sessRes.error || list.length === 0) && employees.length > 0) {
+      const targetStaff =
+        selectedOfficeId === 'all'
+          ? employees
+          : employees.filter((e) => e.office_id === selectedOfficeId);
+      const calendarSessions: AttendanceSession[] = [];
+      const batchSize = 8;
+      for (let i = 0; i < targetStaff.length; i += batchSize) {
+        const batch = targetStaff.slice(i, i + batchSize);
+        const results = await Promise.all(
+          batch.map((emp) =>
+            attendanceApi
+              .getCalendar({ emp_id: emp.id, from: dateIso, to: dateIso })
+              .then((r) => ({ emp, r }))
+              .catch(() => null)
+          )
+        );
+        for (const item of results) {
+          if (!item || item.r.error || !Array.isArray(item.r.data?.days)) continue;
+          const dayRow = item.r.data.days[0];
+          if (!dayRow) continue;
+          calendarSessions.push(
+            normalizeSession(
+              {
+                ...dayRow,
+                emp_id: item.emp.id,
+                office_id: dayRow.actual_office_id || dayRow.office_id || item.emp.office_id,
+              },
+              employees
+            )
+          );
+        }
+      }
+      if (calendarSessions.length > 0) {
+        list = calendarSessions;
+      }
+    }
+    if (selectedOfficeId === 'all') return list;
+    const empOfficeMap = new Map(employees.map((e) => [e.id, e.office_id]));
+    return list.filter(
+      (s) => s.office_id === selectedOfficeId || empOfficeMap.get(s.employee_id) === selectedOfficeId
+    );
+  };
+
   useEffect(() => {
     // Clean up any legacy localStorage mock keys
     [
@@ -538,7 +808,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               setCurrentUser(null);
             } else {
               setCurrentUser(user);
-              if (user.role === 'admin' && user.assigned_office_ids?.length > 0) {
+              if (user.role === 'admin' && user.assigned_office_ids?.length > 1) {
+                setSelectedOfficeId('all');
+              } else if (user.role === 'admin' && user.assigned_office_ids?.length === 1) {
                 setSelectedOfficeId(user.assigned_office_ids[0]);
               } else {
                 setSelectedOfficeId('all');
@@ -617,7 +889,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         setCurrentUser(user);
 
-        if (user.role === 'admin' && user.assigned_office_ids?.length > 0) {
+        if (user.role === 'admin' && user.assigned_office_ids?.length > 1) {
+          setSelectedOfficeId('all');
+        } else if (user.role === 'admin' && user.assigned_office_ids?.length === 1) {
           setSelectedOfficeId(user.assigned_office_ids[0]);
         } else {
           setSelectedOfficeId('all');
@@ -713,7 +987,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const res = await employeesApi.create(requestBody);
 
     if (res.error) {
-      alert(`Failed to add employee: ${res.error}`);
+      appAlert(`Failed to add employee: ${res.error}`);
       return false;
     }
 
@@ -740,7 +1014,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const res = await employeesApi.update(id, requestBody);
     if (res.error) {
-      alert(`Failed to update employee: ${res.error}`);
+      appAlert(`Failed to update employee: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -752,7 +1026,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nextStatus = emp?.status === 'active' ? 'inactive' : 'active';
     const res = await employeesApi.toggleStatus(id, nextStatus);
     if (res.error) {
-      alert(`Failed to update employee status: ${res.error}`);
+      appAlert(`Failed to update employee status: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -835,7 +1109,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const res = await employeesApi.create(requestBody);
 
     if (res.error) {
-      alert(`Failed to create admin: ${res.error}`);
+      appAlert(`Failed to create admin: ${res.error}`);
       return false;
     }
 
@@ -861,7 +1135,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     const res = await adminsApi.update(id, requestBody);
     if (res.error) {
-      alert(`Failed to update admin: ${res.error}`);
+      appAlert(`Failed to update admin: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -873,11 +1147,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nextStatus = admin?.status === 'active' ? 'inactive' : 'active';
     const res = await adminsApi.toggleStatus(id, nextStatus);
     if (res.error) {
-      alert(`Failed to update admin status: ${res.error}`);
+      appAlert(`Failed to update admin status: ${res.error}`);
       return false;
     }
     await refreshData();
     return true;
+  };
+
+  const to24HourHHMM = (raw?: string | null, fallback = '13:00'): string => {
+    if (!raw) return fallback;
+    const trimmed = String(raw).trim();
+    if (!trimmed) return fallback;
+    const m24 = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (m24 && !/[ap]m/i.test(trimmed)) {
+      const h = parseInt(m24[1], 10);
+      const min = parseInt(m24[2], 10);
+      if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+        return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+      }
+    }
+    const m12 = trimmed.match(/^(\d{1,2}):(\d{2})\s*([ap]m)$/i);
+    if (m12) {
+      let h = parseInt(m12[1], 10) % 12;
+      const min = parseInt(m12[2], 10);
+      if (m12[3].toUpperCase() === 'PM') h += 12;
+      if (min >= 0 && min <= 59) {
+        return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+      }
+    }
+    return fallback;
   };
 
   const addOffice = async (officeData: any): Promise<boolean> => {
@@ -899,12 +1197,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       office_long: Number(officeData.longitude ?? officeData.office_long),
       geofence_radius: Number(officeData.geofence_radius ?? officeData.radius_meters ?? 100),
       radius_meters: Number(officeData.radius_meters ?? officeData.geofence_radius ?? 100),
-      office_start_time: toUtcIsoTimestamp(officeData.office_start_time || officeData.shift_start_time, 10, 0),
+      office_start_time: toIst24HourHHMM(officeData.office_start_time || officeData.shift_start_time, 10, 0),
       shift_start_time: to12HourDisplay(officeData.shift_start_time || officeData.office_start_time, 10, 0, 'AM'),
-      office_end_time: toUtcIsoTimestamp(officeData.office_end_time || officeData.shift_end_time, 17, 30),
+      office_end_time: toIst24HourHHMM(officeData.office_end_time || officeData.shift_end_time, 17, 30),
       shift_end_time: to12HourDisplay(officeData.shift_end_time || officeData.office_end_time, 5, 30, 'PM'),
-      break_allowence: Number(officeData.break_allowence ?? officeData.break_allowance ?? officeData.standard_break_allowance_minutes ?? 60),
-      standard_break_allowance_minutes: Number(officeData.standard_break_allowance_minutes ?? officeData.break_allowance ?? 60),
+      break_allowence: 60,
+      standard_break_allowance_minutes: 60,
+      break_start_time: to24HourHHMM(officeData.break_start_time, '13:00'),
+      break_end_time: to24HourHHMM(officeData.break_end_time, '14:00'),
       office_grace_period: Number(officeData.office_grace_period ?? officeData.grace_period ?? officeData.break_grace_period_minutes ?? 15),
       break_grace_period_minutes: Number(officeData.break_grace_period_minutes ?? officeData.grace_period ?? 15),
       address: (officeData.address || `${officeData.office_locality || ''}, ${officeData.office_city || ''}, ${officeData.office_state || ''} - ${rawPin || ''}`).trim(),
@@ -912,7 +1212,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const res = await officesApi.create(cleanPayload);
     if (res.error) {
-      alert(`Failed to create office: ${res.error}`);
+      appAlert(`Failed to create office: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -922,7 +1222,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const deleteOffice = async (officeId: string): Promise<boolean> => {
     const res = await officesApi.delete(officeId);
     if (res.error) {
-      alert(`Failed to delete office: ${res.error}`);
+      appAlert(`Failed to delete office: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -951,12 +1251,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       office_long: Number(data.longitude ?? data.office_long),
       geofence_radius: Number(data.geofence_radius ?? data.radius_meters ?? 100),
       radius_meters: Number(data.radius_meters ?? data.geofence_radius ?? 100),
-      office_start_time: toUtcIsoTimestamp(data.office_start_time || data.shift_start_time, 10, 0),
+      office_start_time: toIst24HourHHMM(data.office_start_time || data.shift_start_time, 10, 0),
       shift_start_time: to12HourDisplay(data.shift_start_time || data.office_start_time, 10, 0, 'AM'),
-      office_end_time: toUtcIsoTimestamp(data.office_end_time || data.shift_end_time, 17, 30),
+      office_end_time: toIst24HourHHMM(data.office_end_time || data.shift_end_time, 17, 30),
       shift_end_time: to12HourDisplay(data.shift_end_time || data.office_end_time, 5, 30, 'PM'),
-      break_allowence: Number(data.break_allowence ?? data.break_allowance ?? data.standard_break_allowance_minutes ?? 60),
-      standard_break_allowance_minutes: Number(data.standard_break_allowance_minutes ?? data.break_allowance ?? 60),
+      break_allowence: 60,
+      standard_break_allowance_minutes: 60,
+      ...(data.break_start_time && data.break_end_time
+        ? {
+            break_start_time: to24HourHHMM(data.break_start_time, '13:00'),
+            break_end_time: to24HourHHMM(data.break_end_time, '14:00'),
+          }
+        : {}),
       office_grace_period: Number(data.office_grace_period ?? data.grace_period ?? data.break_grace_period_minutes ?? 15),
       break_grace_period_minutes: Number(data.break_grace_period_minutes ?? data.grace_period ?? 15),
       address: (data.address || `${data.office_locality || ''}, ${data.office_city || ''}, ${data.office_state || ''} - ${rawPin || ''}`).trim(),
@@ -964,7 +1270,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const res = await officesApi.updateCalibration(officeId, cleanPayload);
     if (res.error) {
-      alert(`Failed to update office calibration: ${res.error}`);
+      appAlert(`Failed to update office calibration: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -972,37 +1278,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const buildHolidayPayload = (holidayData: Partial<Holiday>) => {
-    const dateStr = holidayData.holiday_date || '';
-    const parsed = dateStr ? new Date(`${dateStr}T00:00:00`) : null;
-    const validDate = parsed && !isNaN(parsed.getTime()) ? parsed : null;
-
-    const yearVal = Number(
-      holidayData.holiday_year ?? holidayData.year ?? (validDate ? validDate.getFullYear() : new Date().getFullYear())
-    );
-    const monthVal =
-      holidayData.holiday_month || (validDate ? MONTH_NAMES[validDate.getMonth()] : 'January');
-    const dayVal =
-      holidayData.holiday_day || (validDate ? String(validDate.getDate()) : '1');
+    const dateStr = (holidayData.holiday_date || '').trim();
     const reasonVal = (holidayData.holiday_reason || holidayData.holiday_name || '').trim();
+    const officeIds = Array.isArray(holidayData.office_ids)
+      ? Array.from(new Set(holidayData.office_ids.filter(Boolean)))
+      : holidayData.office_id
+        ? [holidayData.office_id]
+        : [];
 
     return {
-      ...holidayData,
-      holiday_name: reasonVal,
+      holiday_date: dateStr,
       holiday_reason: reasonVal,
-      holiday_month: monthVal,
-      holiday_day: dayVal,
-      holiday_year: yearVal,
-      year: yearVal,
-      'no._of_holiday_current_year':
-        holidayData['no._of_holiday_current_year'] ??
-        holidays.filter((h) => h.year === yearVal).length + 1,
+      office_ids: officeIds,
     };
   };
 
   const addHoliday = async (holidayData: Omit<Holiday, 'id' | 'created_at'>): Promise<boolean> => {
     const res = await holidaysApi.create(buildHolidayPayload(holidayData));
     if (res.error) {
-      alert(`Failed to add holiday: ${res.error}`);
+      appAlert(`Failed to add holiday: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1012,7 +1306,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateHoliday = async (id: string, holidayData: Partial<Holiday>): Promise<boolean> => {
     const res = await holidaysApi.update(id, buildHolidayPayload(holidayData));
     if (res.error) {
-      alert(`Failed to update holiday: ${res.error}`);
+      appAlert(`Failed to update holiday: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1022,7 +1316,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const deleteHoliday = async (id: string): Promise<boolean> => {
     const res = await holidaysApi.delete(id);
     if (res.error) {
-      alert(`Failed to remove holiday: ${res.error}`);
+      appAlert(`Failed to remove holiday: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1032,13 +1326,62 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const addAnnouncement = async (
     announcementData: Omit<Announcement, 'id' | 'created_at'>
   ): Promise<boolean> => {
-    const res = await announcementsApi.create({
-      ...announcementData,
-      created_by: currentUser?.id,
-      created_by_role: currentUser?.role,
-    });
+    const titleVal = (announcementData.announcement_title || announcementData.title || '').trim();
+    const textVal = announcementData.announcement_text ?? announcementData.content ?? null;
+    const pdfVal =
+      announcementData.announcement_PDF ??
+      announcementData.pdf_url ??
+      announcementData.pdf_base64 ??
+      null;
+
+    const payload: Record<string, any> = {
+      announcement_title: titleVal,
+      announcement_text: textVal ? String(textVal).trim() : null,
+      announcement_PDF: pdfVal ? String(pdfVal).trim() : null,
+      office_id: announcementData.office_id || null,
+    };
+
+    const res = await announcementsApi.create(payload);
     if (res.error) {
-      alert(`Failed to publish announcement: ${res.error}`);
+      appAlert(`Failed to publish announcement: ${res.error}`);
+      return false;
+    }
+    await refreshData();
+    return true;
+  };
+
+  const updateAnnouncement = async (
+    id: string,
+    announcementData: Partial<Announcement>
+  ): Promise<boolean> => {
+    const payload: Record<string, any> = {};
+    const titleVal = announcementData.announcement_title ?? announcementData.title;
+    if (titleVal !== undefined) payload.announcement_title = String(titleVal).trim();
+
+    if (announcementData.announcement_text !== undefined || announcementData.content !== undefined) {
+      const textVal = announcementData.announcement_text ?? announcementData.content;
+      payload.announcement_text = textVal ? String(textVal).trim() : null;
+    }
+
+    if (
+      announcementData.announcement_PDF !== undefined ||
+      announcementData.pdf_url !== undefined ||
+      announcementData.pdf_base64 !== undefined
+    ) {
+      const pdfVal =
+        announcementData.announcement_PDF ??
+        announcementData.pdf_url ??
+        announcementData.pdf_base64;
+      payload.announcement_PDF = pdfVal ? String(pdfVal).trim() : null;
+    }
+
+    if (announcementData.office_id !== undefined) {
+      payload.office_id = announcementData.office_id;
+    }
+
+    const res = await announcementsApi.update(id, payload);
+    if (res.error) {
+      appAlert(`Failed to update announcement: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1048,7 +1391,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const deleteAnnouncement = async (id: string): Promise<boolean> => {
     const res = await announcementsApi.delete(id);
     if (res.error) {
-      alert(`Failed to delete announcement: ${res.error}`);
+      appAlert(`Failed to delete announcement: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1094,7 +1437,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const res = await employeesApi.update(currentUser.id, requestBody);
     if (res.error) {
-      alert(`Failed to update profile: ${res.error}`);
+      appAlert(`Failed to update profile: ${res.error}`);
       return false;
     }
 
@@ -1122,7 +1465,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const approveLeave = async (leaveId: string, remarks?: string): Promise<boolean> => {
     const res = await leavesApi.approve(leaveId, remarks);
     if (res.error) {
-      alert(`Failed to approve leave: ${res.error}`);
+      appAlert(`Failed to approve leave: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1131,12 +1474,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const rejectLeave = async (leaveId: string, rejectionReason: string): Promise<boolean> => {
     if (!rejectionReason.trim()) {
-      alert('Rejection reason is mandatory.');
+      appAlert('Rejection reason is mandatory.');
       return false;
     }
     const res = await leavesApi.reject(leaveId, rejectionReason);
     if (res.error) {
-      alert(`Failed to reject leave: ${res.error}`);
+      appAlert(`Failed to reject leave: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1146,7 +1489,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const approveOfficialDuty = async (dutyId: string, remarks?: string): Promise<boolean> => {
     const res = await officialDutiesApi.approve(dutyId, remarks);
     if (res.error) {
-      alert(`Failed to approve official duty: ${res.error}`);
+      appAlert(`Failed to approve official duty: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1155,12 +1498,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const rejectOfficialDuty = async (dutyId: string, rejectionReason: string): Promise<boolean> => {
     if (!rejectionReason.trim()) {
-      alert('Rejection reason is mandatory.');
+      appAlert('Rejection reason is mandatory.');
       return false;
     }
     const res = await officialDutiesApi.reject(dutyId, rejectionReason);
     if (res.error) {
-      alert(`Failed to reject official duty: ${res.error}`);
+      appAlert(`Failed to reject official duty: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1170,7 +1513,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const approveCorrection = async (corrId: string, remarks?: string): Promise<boolean> => {
     const res = await correctionsApi.approve(corrId, remarks);
     if (res.error) {
-      alert(`Failed to approve correction: ${res.error}`);
+      appAlert(`Failed to approve correction: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1179,12 +1522,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const rejectCorrection = async (corrId: string, rejectionReason: string): Promise<boolean> => {
     if (!rejectionReason.trim()) {
-      alert('Rejection reason is mandatory.');
+      appAlert('Rejection reason is mandatory.');
       return false;
     }
     const res = await correctionsApi.reject(corrId, rejectionReason);
     if (res.error) {
-      alert(`Failed to reject correction: ${res.error}`);
+      appAlert(`Failed to reject correction: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1192,19 +1535,29 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const overrideAttendanceSession = async (
-    sessionId: string,
+    sessionId: string | null,
     overrides: {
-      check_in_time?: string;
+      employee_id?: string;
+      office_id?: string;
+      attendance_date?: string;
+      check_in_time?: string | null;
       check_out_time?: string | null;
-      active_status?: AttendanceSession['active_status'];
+      active_status?: AttendanceSession['active_status'] | 'absent' | 'on_leave';
+      status?: 'working' | 'on_break' | 'on_official_work' | 'checked_out' | 'absent' | 'on_leave';
+      leave_type?: string;
+      leave_reason?: string;
+      office_working_minutes?: number;
+      approved_official_work_minutes?: number;
       confirmed_working_minutes?: number;
       actual_break_minutes?: number;
       admin_remarks: string;
     }
   ): Promise<boolean> => {
-    const res = await attendanceApi.overrideSession(sessionId, overrides);
+    const res = sessionId
+      ? await attendanceApi.overrideSession(sessionId, overrides)
+      : await attendanceApi.upsertOverride(overrides);
     if (res.error) {
-      alert(`Failed to override session: ${res.error}`);
+      appAlert(`Failed to override attendance record: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1213,27 +1566,36 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Filtered views based on selected office
   const filteredEmployees = useMemo(() => {
-    if (selectedOfficeId === 'all') return employees;
-    return employees.filter((e) => e.office_id === selectedOfficeId);
-  }, [employees, selectedOfficeId]);
+    if (selectedOfficeId === 'all') {
+      if (!isSuperAdmin && currentUser?.assigned_office_ids?.length) {
+        return employees.filter((e) =>
+          currentUser.assigned_office_ids.includes((e as any).emp_official_id || e.office_id)
+        );
+      }
+      return employees;
+    }
+    return employees.filter(
+      (e) => ((e as any).emp_official_id || e.office_id) === selectedOfficeId
+    );
+  }, [employees, selectedOfficeId, isSuperAdmin, currentUser]);
 
   const filteredSessions = useMemo(() => {
-    const staffEmpIds = new Set(employees.map((e) => e.id));
+    const staffEmpIds = new Set(filteredEmployees.map((e) => e.id));
     const base = selectedOfficeId === 'all' ? sessions : sessions.filter((s) => s.office_id === selectedOfficeId);
     return base.filter((s) => staffEmpIds.has(s.employee_id));
-  }, [sessions, selectedOfficeId, employees]);
+  }, [sessions, selectedOfficeId, filteredEmployees]);
 
   const filteredLeaveRequests = useMemo(() => {
-    const staffEmpIds = new Set(employees.map((e) => e.id));
+    const staffEmpIds = new Set(filteredEmployees.map((e) => e.id));
     const base = selectedOfficeId === 'all' ? leaveRequests : leaveRequests.filter((l) => l.office_id === selectedOfficeId);
     return base.filter((l) => staffEmpIds.has(l.employee_id));
-  }, [leaveRequests, selectedOfficeId, employees]);
+  }, [leaveRequests, selectedOfficeId, filteredEmployees]);
 
   const filteredOfficialDutyRequests = useMemo(() => {
-    const staffEmpIds = new Set(employees.map((e) => e.id));
+    const staffEmpIds = new Set(filteredEmployees.map((e) => e.id));
     const base = selectedOfficeId === 'all' ? officialDutyRequests : officialDutyRequests.filter((d) => d.office_id === selectedOfficeId);
     return base.filter((d) => staffEmpIds.has(d.employee_id));
-  }, [officialDutyRequests, selectedOfficeId, employees]);
+  }, [officialDutyRequests, selectedOfficeId, filteredEmployees]);
 
   const filteredCorrections = useMemo(() => {
     const staffEmpIds = new Set(filteredEmployees.map((e) => e.id));
@@ -1293,6 +1655,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateHoliday,
         deleteHoliday,
         addAnnouncement,
+        updateAnnouncement,
         deleteAnnouncement,
         updateProfile,
         updateOfficeCalibration,
@@ -1305,6 +1668,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         overrideAttendanceSession,
         filteredEmployees,
         filteredSessions,
+        fetchSessionsByDate,
         filteredLeaveRequests,
         filteredOfficialDutyRequests,
         filteredCorrections,

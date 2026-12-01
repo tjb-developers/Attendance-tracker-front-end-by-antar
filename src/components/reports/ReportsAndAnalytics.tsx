@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   BarChart3,
   Download,
@@ -72,6 +73,14 @@ export const ReportsAndAnalytics: React.FC = () => {
     });
   }, [filteredEmployees, filteredSessions, timeframe, searchTerm]);
 
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [timeframe, searchTerm, selectedOfficeId]);
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(employeeReportData.length / PAGE_SIZE)));
+  const paginatedReportData = employeeReportData.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
   // Overall summary metrics
   const totalEmployees = employeeReportData.length;
   const aggregateWorkingHours = (employeeReportData.reduce((acc, r) => acc + r.totalWorkingMins, 0) / 60).toFixed(1);
@@ -99,7 +108,7 @@ export const ReportsAndAnalytics: React.FC = () => {
         'Days Absent': daysAbsent,
         'Total Working Hours': (totalWorkingMins / 60).toFixed(2),
         'Total Break Hours': (totalBreakMins / 60).toFixed(2),
-        'Approved Out Duty Hours': (approvedDutyMins / 60).toFixed(2),
+        'Approved Field Work Hours': (approvedDutyMins / 60).toFixed(2),
         'Overtime Hours': (overtimeMins / 60).toFixed(2),
         'Deficit Hours': (deficitMins / 60).toFixed(2),
       };
@@ -127,7 +136,7 @@ export const ReportsAndAnalytics: React.FC = () => {
       'Days Absent',
       'Total Working Hours',
       'Total Break Hours',
-      'Approved Out Duty Hours',
+      'Approved Field Work Hours',
       'Overtime Hours',
       'Deficit Hours',
     ];
@@ -207,7 +216,7 @@ export const ReportsAndAnalytics: React.FC = () => {
 
         <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-xs">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1">
-            Approved Out Duty
+            Approved Field Work
           </span>
           <div className="text-2xl font-extrabold text-teal-600">{aggregateOutDutyHours} hrs</div>
           <p className="text-[10px] text-teal-700 mt-1">Verified field inspections</p>
@@ -284,13 +293,13 @@ export const ReportsAndAnalytics: React.FC = () => {
                 <th className="py-3 px-4">Days Present</th>
                 <th className="py-3 px-4 font-bold text-blue-900">Total Working Hours</th>
                 <th className="py-3 px-4">Total Break</th>
-                <th className="py-3 px-4">Approved Out Duty</th>
+                <th className="py-3 px-4">Approved Field Work</th>
                 <th className="py-3 px-4 text-emerald-800">Overtime</th>
                 <th className="py-3 px-4 text-rose-800">Deficit Hours</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
-              {employeeReportData.map((row) => (
+              {paginatedReportData.map((row) => (
                 <tr key={row.employee.id} className="hover:bg-slate-50/80 transition">
                   <td className="py-3.5 px-4">
                     <div>
@@ -331,6 +340,13 @@ export const ReportsAndAnalytics: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={employeeReportData.length}
+          pageSize={PAGE_SIZE}
+          currentPage={safePage}
+          onPageChange={setCurrentPage}
+          itemLabel="employees"
+        />
       </div>
     </div>
   );

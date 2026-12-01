@@ -56,6 +56,8 @@ export interface Office {
   standard_break_allowance_minutes: number;
   break_allowance?: number;
   break_allowence?: number;
+  break_start_time?: string | null;
+  break_end_time?: string | null;
   break_grace_period_minutes: number;
   grace_period?: number;
   office_grace_period?: number;
@@ -238,20 +240,26 @@ export interface Holiday {
   year: number; // e.g. 2026
   holiday_type: HolidayType;
   office_id?: string | null; // null or 'all' for all offices
+  office_ids?: string[];
+  offices_count?: number;
   description?: string | null;
   created_by?: string;
   created_at: string;
   updated_at?: string;
 }
 
-export type AnnouncementType = 'text' | 'pdf';
+export type AnnouncementType = 'text' | 'pdf' | 'both';
 
 export interface Announcement {
   id: string;
   title: string;
+  announcement_title?: string;
   type: AnnouncementType;
-  content?: string | null; // Text body when type === 'text'
-  pdf_base64?: string | null; // Compressed Base64 string when type === 'pdf'
+  content?: string | null; // Text body
+  announcement_text?: string | null;
+  pdf_base64?: string | null; // Base64 or data URI
+  announcement_PDF?: string | null; // URL or PDF payload
+  pdf_url?: string | null;
   file_name?: string | null;
   is_compressed?: boolean;
   original_size_bytes?: number | null;
@@ -260,6 +268,109 @@ export interface Announcement {
   created_by?: string;
   created_by_role?: UserRole;
   created_at: string;
+}
+
+export type CalendarDayStatus =
+  | 'not_joined'
+  | 'weekly_off_worked'
+  | 'holiday_worked'
+  | 'in_progress'
+  | 'present'
+  | 'official_holiday'
+  | 'weekly_off'
+  | 'on_leave'
+  | 'scheduled'
+  | 'absent';
+
+export interface AttendanceCalendarDay {
+  day: string;
+  attendance_id: string | null;
+  actual_office_id: string | null;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  break_start_at?: string | null;
+  break_end_at?: string | null;
+  break_duration?: number | null;
+  office_visit_start_at?: string | null;
+  office_visit_end_at?: string | null;
+  office_visit_duration?: number | null;
+  office_visit_start_reason?: string | null;
+  office_visit_end_reason?: string | null;
+  check_in_overtime_reason?: string | null;
+  schedule_break_start_at?: string | null;
+  schedule_break_end_at?: string | null;
+  credited_work_minutes?: number | null;
+  overtime_review_complete?: boolean;
+  overtime_details?: Array<{
+    overtime_id: string;
+    type: string;
+    minutes: number;
+    status: OvertimeQueueStatus;
+    reason?: string | null;
+    rejection_reason?: string | null;
+  }>;
+  late_duration?: number | null;
+  early_exit_duration?: number | null;
+  regular_work_duration: number;
+  total_work_duration: number;
+  total_overtime_duration: number;
+  office_id: string;
+  day_type: string;
+  pending_overtime_minutes: number;
+  approved_overtime_minutes: number;
+  rejected_overtime_minutes: number;
+  has_approved_leave: boolean;
+  status: CalendarDayStatus;
+  persisted_attendance: boolean;
+}
+
+export interface AttendanceCalendarSummary {
+  calendar_days: number;
+  weekly_off_days: number;
+  weekly_off_worked_days: number;
+  official_holidays: number;
+  holiday_worked_days: number;
+  present_days: number;
+  absent_days: number;
+  leave_days: number;
+  total_work_minutes: number;
+  regular_work_minutes: number;
+  calculated_overtime_minutes: number;
+  pending_overtime_minutes: number;
+  approved_overtime_minutes: number;
+  rejected_overtime_minutes?: number;
+  credited_work_minutes?: number;
+}
+
+export interface AttendanceCalendarResponse {
+  success: boolean;
+  employee_id: string;
+  from: string;
+  to: string;
+  days: AttendanceCalendarDay[];
+  summary: AttendanceCalendarSummary;
+}
+
+export type OvertimeQueueStatus = 'pending' | 'approved' | 'rejected';
+
+export interface OvertimeQueueItem {
+  overtime_id: string;
+  attendance_id: string;
+  emp_id: string;
+  office_id: string;
+  attendance_date: string;
+  overtime_type: string;
+  overtime_start_time: string;
+  overtime_end_time: string;
+  overtime_duration: number;
+  overtime_status: OvertimeQueueStatus;
+  created_at: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  rejection_reason: string | null;
+  overtime_reason?: string | null;
+  office_visit_start_reason?: string | null;
+  office_visit_end_reason?: string | null;
 }
 
 

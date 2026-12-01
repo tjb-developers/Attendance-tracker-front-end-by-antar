@@ -23,9 +23,13 @@ import {
   EyeOff,
   ChevronDown,
   Check,
+  Users,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { Employee } from '../../types';
 import { compressImageToWebP } from '../../utils/imageCompression';
+import { EmployeeAttendanceCalendarModal } from './EmployeeAttendanceCalendarModal';
 
 export const EmployeeManagement: React.FC = () => {
   const {
@@ -38,11 +42,14 @@ export const EmployeeManagement: React.FC = () => {
     isSuperAdmin,
   } = useApp();
 
+  const PAGE_SIZE = 10;
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [viewingEmployee, setViewingEmployee] = useState<Employee | null>(null);
   const [isViewModalEditing, setIsViewModalEditing] = useState(false);
+  const [calendarEmployee, setCalendarEmployee] = useState<Employee | null>(null);
 
   // Add/Edit Form State (aligned with public."Employee" schema)
   const [formData, setFormData] = useState({
@@ -213,6 +220,13 @@ export const EmployeeManagement: React.FC = () => {
     }
   };
 
+  const employeeStats = useMemo(() => {
+    const total = filteredEmployees.length;
+    const active = filteredEmployees.filter((e) => e.status === 'active').length;
+    const suspended = total - active;
+    return { total, active, suspended };
+  }, [filteredEmployees]);
+
   // Filtered employees list
   const displayEmployees = useMemo(() => {
     return filteredEmployees.filter((emp) => {
@@ -231,6 +245,17 @@ export const EmployeeManagement: React.FC = () => {
       return emp.status !== 'active';
     });
   }, [filteredEmployees, searchTerm, statusFilter]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter, selectedOfficeId]);
+
+  const totalPages = Math.max(1, Math.ceil(displayEmployees.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedEmployees = displayEmployees.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE
+  );
 
   const openAddModal = () => {
     setViewingEmployee(null);
@@ -484,36 +509,92 @@ export const EmployeeManagement: React.FC = () => {
         </div>
       </div>
 
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 flex-shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Total Employees
+            </p>
+            <p className="text-xl font-extrabold text-slate-900 font-mono">
+              {employeeStats.total}
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600 flex-shrink-0">
+            <UserCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Active Staff
+            </p>
+            <p className="text-xl font-extrabold text-emerald-700 font-mono">
+              {employeeStats.active}
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-rose-50 text-rose-600 flex-shrink-0">
+            <UserX className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Suspended
+            </p>
+            <p className="text-xl font-extrabold text-rose-700 font-mono">
+              {employeeStats.suspended}
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Table Card */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         {/* Controls */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1 sm:flex-initial">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative min-w-[240px] flex-1 max-w-md">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               placeholder="Search by code, name, designation, phone..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition"
+              className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition"
             />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-slate-500 font-medium">Status:</span>
-            {(['all', 'active', 'suspended'] as const).map((st) => (
-              <button
-                key={st}
-                onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition ${
-                  statusFilter === st
-                    ? 'bg-navy-900 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-slate-500 font-medium">Status:</span>
+              {(['all', 'active', 'suspended'] as const).map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setStatusFilter(st)}
+                  className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition cursor-pointer ${
+                    statusFilter === st
+                      ? 'bg-navy-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -539,12 +620,16 @@ export const EmployeeManagement: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                displayEmployees.map((emp) => {
+                paginatedEmployees.map((emp) => {
                 const office = offices.find((o) => o.id === emp.office_id);
                 const isActive = emp.status === 'active';
 
                 return (
-                  <tr key={emp.id} className="hover:bg-slate-50/80 transition">
+                  <tr
+                    key={emp.id}
+                    onClick={() => openViewModal(emp)}
+                    className="hover:bg-slate-50/80 transition cursor-pointer"
+                  >
                     <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
                       {emp.employee_code}
                     </td>
@@ -629,6 +714,42 @@ export const EmployeeManagement: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination (10 per page) */}
+        {displayEmployees.length > PAGE_SIZE && (
+          <div className="px-6 py-3.5 border-t border-slate-100 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <span className="text-slate-500 font-medium">
+              Showing{' '}
+              <strong className="text-slate-800">
+                {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, displayEmployees.length)}
+              </strong>{' '}
+              of <strong className="text-slate-800">{displayEmployees.length}</strong> employees
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage === 1}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Prev</span>
+              </button>
+              <span className="px-2.5 py-1 font-mono font-bold text-slate-700">
+                Page {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage === totalPages}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Add / View / Edit Employee Modal */}
@@ -799,7 +920,15 @@ export const EmployeeManagement: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCalendarEmployee(viewingEmployee)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 cursor-pointer mr-auto"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Attendance Calendar</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1319,6 +1448,13 @@ export const EmployeeManagement: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {calendarEmployee && (
+        <EmployeeAttendanceCalendarModal
+          employee={calendarEmployee}
+          onClose={() => setCalendarEmployee(null)}
+        />
       )}
     </div>
   );

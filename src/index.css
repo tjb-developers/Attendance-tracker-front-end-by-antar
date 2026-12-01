@@ -8,6 +8,13 @@
   }
 }
 
+/* Lock background page scroll whenever any modal/popup backdrop is open */
+html:has(.fixed.inset-0),
+body:has(.fixed.inset-0) {
+  overflow: hidden !important;
+  overscroll-behavior: contain;
+}
+
 /* Custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

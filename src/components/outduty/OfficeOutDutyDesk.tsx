@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   Briefcase,
   CheckCircle2,
@@ -29,6 +30,9 @@ export const OfficeOutDutyDesk: React.FC = () => {
   const [rejectingDuty, setRejectingDuty] = useState<OfficialDutyRequest | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [rejectionError, setRejectionError] = useState<string | null>(null);
+  const [verifyingDuty, setVerifyingDuty] = useState<OfficialDutyRequest | null>(null);
+  const [verificationRemarks, setVerificationRemarks] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
 
   const displayDuties = useMemo(() => {
     return filteredOfficialDutyRequests.filter((duty) => {
@@ -45,12 +49,39 @@ export const OfficeOutDutyDesk: React.FC = () => {
     });
   }, [filteredOfficialDutyRequests, employees, searchTerm, statusFilter]);
 
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter]);
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(displayDuties.length / PAGE_SIZE)));
+  const paginatedDuties = displayDuties.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
   const pendingCount = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'pending').length;
   const approvedCount = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'approved').length;
   const rejectedCount = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'rejected').length;
 
-  const handleApprove = (dutyId: string) => {
-    approveOfficialDuty(dutyId, 'Verified and approved by Administration');
+  const openVerifyModal = (duty: OfficialDutyRequest) => {
+    setVerifyingDuty(duty);
+    setVerificationRemarks('Verified and approved by Administration');
+  };
+
+  const handleConfirmVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyingDuty) return;
+    setIsVerifying(true);
+    try {
+      const ok = await approveOfficialDuty(
+        verifyingDuty.id,
+        verificationRemarks.trim() || 'Verified and approved by Administration'
+      );
+      if (ok) {
+        setVerifyingDuty(null);
+        setVerificationRemarks('');
+      }
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const openRejectModal = (duty: OfficialDutyRequest) => {
@@ -95,10 +126,10 @@ export const OfficeOutDutyDesk: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-            Office Out Duty Verification Desk
+            Field Work Verification Desk
           </h2>
           <p className="text-xs sm:text-sm text-slate-500">
-            Adjudicate fieldwork intervals. Approving an interval automatically converts verified out-duty hours into <strong>Confirmed Working Hours</strong>.
+            Adjudicate fieldwork intervals. Approving an interval automatically converts verified field work hours into <strong>Confirmed Working Hours</strong>.
           </p>
         </div>
 
@@ -169,7 +200,7 @@ export const OfficeOutDutyDesk: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                displayDuties.map((duty) => {
+                paginatedDuties.map((duty) => {
                   const emp = employees.find((e) => e.id === duty.employee_id);
                   const isPending = duty.approval_status === 'pending';
                   const isApproved = duty.approval_status === 'approved';
@@ -199,7 +230,7 @@ export const OfficeOutDutyDesk: React.FC = () => {
                         <div className="space-y-1">
                           <div className="flex items-center gap-1 font-semibold text-slate-900 text-xs">
                             <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-                            <span>{duty.destination || 'Field Out-Duty'}</span>
+                            <span>{duty.destination || 'Field Work'}</span>
                           </div>
                           {duty.evidence_latitude && duty.evidence_longitude && (
                             <span className="text-[10px] text-slate-500 font-mono block">
@@ -277,18 +308,18 @@ export const OfficeOutDutyDesk: React.FC = () => {
                         {isPending ? (
                           <div className="inline-flex items-center gap-2">
                             <button
-                              onClick={() => handleApprove(duty.id)}
-                              className="px-2.5 py-1 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-xs transition flex items-center gap-1"
+                              onClick={() => openVerifyModal(duty)}
+                              className="px-2.5 py-1 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer"
                               title="Verify and Convert to Working Hours"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Verify & Confirm</span>
+                              <span>Verify & Approve</span>
                             </button>
 
                             <button
                               onClick={() => openRejectModal(duty)}
                               className="px-2.5 py-1 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition flex items-center gap-1"
-                              title="Reject out-duty session"
+                              title="Reject field work session"
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               <span>Reject</span>
@@ -305,7 +336,81 @@ export const OfficeOutDutyDesk: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={displayDuties.length}
+          pageSize={PAGE_SIZE}
+          currentPage={safePage}
+          onPageChange={setCurrentPage}
+          itemLabel="field work sessions"
+        />
       </div>
+
+      {/* Verify & Approve Modal */}
+      {verifyingDuty && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-fade-in">
+            <div className="px-6 py-4 bg-gradient-to-r from-blue-900 to-blue-800 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-blue-300" />
+                <h3 className="font-bold text-sm sm:text-base">Verify & Approve Field Work</h3>
+              </div>
+              <button
+                onClick={() => setVerifyingDuty(null)}
+                className="text-blue-200 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmVerify} className="p-6 space-y-4 text-xs">
+              <div className="p-3 bg-blue-50 border border-blue-100 rounded-xl text-blue-950 space-y-1">
+                <p className="font-bold">
+                  {employees.find((e) => e.id === verifyingDuty.employee_id)?.full_name || 'Employee'}
+                </p>
+                <p className="text-[11px]">
+                  <strong>Destination:</strong> {verifyingDuty.destination || 'Field Work'}
+                </p>
+                <p className="text-[11px]">
+                  <strong>Date & Time:</strong> {verifyingDuty.attendance_date} ({formatTimeStr(verifyingDuty.start_time)} &rarr; {formatTimeStr(verifyingDuty.end_time)})
+                </p>
+                <p className="text-[11px]">
+                  <strong>Duration:</strong> {formatMins(verifyingDuty.duration_minutes)} &bull; <strong>Purpose:</strong> {verifyingDuty.reason}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-slate-800 font-bold uppercase tracking-wider text-[10px] mb-1">
+                  Verification Remarks (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={verificationRemarks}
+                  onChange={(e) => setVerificationRemarks(e.target.value)}
+                  placeholder="Add verification note (e.g., Site visit verified with supervisor)..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVerifyingDuty(null)}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isVerifying}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {isVerifying ? 'Approving...' : 'Verify & Approve'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Mandatory Rejection Reason Modal */}
       {rejectingDuty && (
@@ -314,7 +419,7 @@ export const OfficeOutDutyDesk: React.FC = () => {
             <div className="px-6 py-4 bg-gradient-to-r from-rose-900 to-rose-800 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <XCircle className="w-5 h-5 text-rose-300" />
-                <h3 className="font-bold text-sm sm:text-base">Reject Out Duty Session</h3>
+                <h3 className="font-bold text-sm sm:text-base">Reject Field Work Session</h3>
               </div>
               <button
                 onClick={() => setRejectingDuty(null)}
@@ -327,7 +432,7 @@ export const OfficeOutDutyDesk: React.FC = () => {
             <form onSubmit={handleConfirmReject} className="p-6 space-y-4 text-xs">
               <div className="p-3 bg-rose-50 border border-rose-100 rounded-xl text-rose-950">
                 <p className="font-bold mb-1">
-                  Out Duty for {employees.find((e) => e.id === rejectingDuty.employee_id)?.full_name}
+                  Field Work for {employees.find((e) => e.id === rejectingDuty.employee_id)?.full_name}
                 </p>
                 <p className="text-[11px]">
                   Destination: {rejectingDuty.destination} &bull; Duration: {formatMins(rejectingDuty.duration_minutes)}
@@ -349,7 +454,7 @@ export const OfficeOutDutyDesk: React.FC = () => {
                   required
                   value={rejectionReason}
                   onChange={(e) => setRejectionReason(e.target.value)}
-                  placeholder="State reason for rejecting out-duty verification (e.g., GPS coordinates outside duty station, unapproved absence, or conflicting shift duty)..."
+                  placeholder="State reason for rejecting field work verification (e.g., GPS coordinates outside duty station, unapproved absence, or conflicting shift duty)..."
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:bg-white focus:ring-2 focus:ring-rose-600 focus:outline-none"
                 />
               </div>

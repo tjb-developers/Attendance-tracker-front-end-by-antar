@@ -1,5 +1,6 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { holidaysApi } from '../../services/apiClient';
 import {
   Calendar,
   Plus,
@@ -14,9 +15,12 @@ import {
   AlertTriangle,
   X,
   Shield,
-  Sparkles,
+  PartyPopper,
+  Building2,
 } from 'lucide-react';
 import { Holiday, HolidayType } from '../../types';
+import { appConfirm } from '../common/AppDialog';
+import { PaginationBar } from '../common/PaginationBar';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -91,14 +95,60 @@ function toIsoDate(year: number, monthName: string, dayStr: string): string | nu
   return `${year}-${String(mIdx + 1).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
 }
 
-export const HolidayManagement: React.FC = () => {
-  const { holidays, addHoliday, updateHoliday, deleteHoliday } = useApp();
+interface HolidayManagementProps {
+  readOnly?: boolean;
+}
+
+export const HolidayManagement: React.FC<HolidayManagementProps> = ({ readOnly = false }) => {
+  const {
+    holidays,
+    offices,
+    currentUser,
+    isSuperAdmin,
+    selectedOfficeId,
+    addHoliday,
+    updateHoliday,
+    deleteHoliday,
+  } = useApp();
+
+  const canManage = isSuperAdmin && !readOnly;
 
   const currentYear = new Date().getFullYear();
-  const [selectedYear, setSelectedYear] = useState<number>(currentYear >= 2025 ? currentYear : 2026);
+  const currentMonthName = MONTH_NAMES[new Date().getMonth()];
+  const yearTabs = useMemo(
+    () => [currentYear - 1, currentYear, currentYear + 1, currentYear + 2],
+    [currentYear]
+  );
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedMonthFilter, setSelectedMonthFilter] = useState<string>('all');
+  const [cardMonth, setCardMonth] = useState<string>(currentMonthName);
+  const activeOfficeFilter = selectedOfficeId || 'all';
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const allowedOfficeIds = useMemo(() => {
+    const userAny = currentUser as any;
+    const ids: string[] = Array.isArray(currentUser?.assigned_office_ids)
+      ? currentUser!.assigned_office_ids
+      : [];
+    const fallbackId = userAny?.emp_official_id || userAny?.office_id || '';
+    return ids.length > 0 ? ids : fallbackId ? [fallbackId] : [];
+  }, [currentUser]);
+
+  const scopedOffices = useMemo(() => {
+    if (isSuperAdmin) return offices;
+    const matched = offices.filter((o) => allowedOfficeIds.includes(o.id));
+    if (matched.length > 0) return matched;
+    const userAny = currentUser as any;
+    return allowedOfficeIds.map((id, idx) => ({
+      id,
+      office_name:
+        (idx === 0 && (userAny?.assigned_office_name || userAny?.office_name)) ||
+        'Assigned Office',
+      office_code:
+        (idx === 0 && (userAny?.assigned_office_code || userAny?.office_code)) || id,
+    }));
+  }, [isSuperAdmin, offices, allowedOfficeIds, currentUser]);
 
   // Add / Edit Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -106,14 +156,170 @@ export const HolidayManagement: React.FC = () => {
   const [holidayReason, setHolidayReason] = useState('');
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayType, setHolidayType] = useState<HolidayType>('gazetted');
+  const [holidayOfficeIds, setHolidayOfficeIds] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
 
   // CSV Import Modal State
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [importOfficeIds, setImportOfficeIds] = useState<string[]>([]);
   const [csvFileName, setCsvFileName] = useState('');
   const [parsedCsvRows, setParsedCsvRows] = useState<ParsedCsvHoliday[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const [fetchedHolidays, setFetchedHolidays] = useState<Holiday[] | null>(null);
+  const [backendTotalHolidays, setBackendTotalHolidays] = useState<number>(0);
+  const [yearWiseCounts, setYearWiseCounts] = useState<
+    { year: number; total_holidays: number }[]
+  >([]);
+  const [monthWiseCounts, setMonthWiseCounts] = useState<
+    { year: number; month: string; month_number: number; total_holidays: number }[]
+  >([]);
+  const [isLoadingOfficeHolidays, setIsLoadingOfficeHolidays] = useState(false);
+
+  const normalizeFetchedHoliday = (h: any, fallbackOfficeId?: string): Holiday => {
+    const rawYear = Number(
+      h.holiday_year ??
+        h.year ??
+        (h.holiday_date ? new Date(`${h.holiday_date}T00:00:00`).getFullYear() : currentYear)
+    );
+    const reason = h.holiday_reason || h.holiday_name || 'Holiday';
+    const existingIds: string[] = Array.isArray(h.office_ids)
+      ? h.office_ids.filter(Boolean)
+      : h.office_id
+        ? [h.office_id]
+        : [];
+    const mergedIds = Array.from(
+      new Set([...existingIds, ...(fallbackOfficeId ? [fallbackOfficeId] : [])])
+    );
+    return {
+      ...h,
+      id: h.id || h.holiday_id || `hol-${Math.random().toString(36).slice(2)}`,
+      holiday_id: h.holiday_id || h.id,
+      holiday_name: reason,
+      holiday_reason: reason,
+      holiday_date: h.holiday_date || `${rawYear}-01-01`,
+      holiday_year: rawYear,
+      year: rawYear,
+      holiday_type: (h.holiday_type || 'gazetted') as HolidayType,
+      office_id: h.office_id ?? mergedIds[0] ?? null,
+      office_ids: mergedIds,
+      created_at: h.created_at || new Date().toISOString(),
+    };
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const extractList = (payload: any): any[] => {
+      if (Array.isArray(payload)) return payload;
+      if (Array.isArray(payload?.holidays)) return payload.holidays;
+      if (Array.isArray(payload?.data?.holidays)) return payload.data.holidays;
+      if (Array.isArray(payload?.data)) return payload.data;
+      return [];
+    };
+
+    const loadHolidaysFromBackend = async () => {
+      setIsLoadingOfficeHolidays(true);
+
+      const queryParams = {
+        year: selectedYear,
+        month: selectedMonthFilter !== 'all' ? selectedMonthFilter : undefined,
+      };
+
+      if (!isSuperAdmin && activeOfficeFilter === 'all' && allowedOfficeIds.length > 0) {
+        const responses = await Promise.all(
+          allowedOfficeIds.map((oid) =>
+            holidaysApi.getAll({ ...queryParams, office_id: oid })
+          )
+        );
+        if (!cancelled) {
+          const byId = new Map<string, Holiday>();
+          const mergedYearCounts = new Map<number, number>();
+          const mergedMonthCounts = new Map<
+            string,
+            { year: number; month: string; month_number: number; total_holidays: number }
+          >();
+
+          responses.forEach((res, idx) => {
+            const oid = allowedOfficeIds[idx];
+            const payload = res.data as any;
+            extractList(payload).forEach((raw) => {
+              const norm = normalizeFetchedHoliday(raw, oid);
+              const existing = byId.get(norm.id);
+              if (existing) {
+                existing.office_ids = Array.from(
+                  new Set([...(existing.office_ids || []), ...(norm.office_ids || [])])
+                );
+              } else {
+                byId.set(norm.id, norm);
+              }
+            });
+
+            if (Array.isArray(payload?.year_wise_counts)) {
+              payload.year_wise_counts.forEach((yc: any) => {
+                mergedYearCounts.set(
+                  Number(yc.year),
+                  (mergedYearCounts.get(Number(yc.year)) || 0) + Number(yc.total_holidays || 0)
+                );
+              });
+            }
+            if (Array.isArray(payload?.month_wise_counts)) {
+              payload.month_wise_counts.forEach((mc: any) => {
+                const key = `${mc.year}-${mc.month}`;
+                const prev = mergedMonthCounts.get(key);
+                mergedMonthCounts.set(key, {
+                  year: Number(mc.year),
+                  month: mc.month,
+                  month_number: Number(mc.month_number || 0),
+                  total_holidays: (prev?.total_holidays || 0) + Number(mc.total_holidays || 0),
+                });
+              });
+            }
+          });
+
+          const list = Array.from(byId.values());
+          setFetchedHolidays(list);
+          setBackendTotalHolidays(list.length);
+          setYearWiseCounts(
+            Array.from(mergedYearCounts.entries()).map(([year, total_holidays]) => ({
+              year,
+              total_holidays,
+            }))
+          );
+          setMonthWiseCounts(Array.from(mergedMonthCounts.values()));
+          setIsLoadingOfficeHolidays(false);
+        }
+        return;
+      }
+
+      const res = await holidaysApi.getAll({
+        ...queryParams,
+        office_id: activeOfficeFilter !== 'all' ? activeOfficeFilter : undefined,
+      });
+
+      if (!cancelled) {
+        const payload = res.data as any;
+        const rows = extractList(payload).map((h) =>
+          normalizeFetchedHoliday(h, activeOfficeFilter !== 'all' ? activeOfficeFilter : undefined)
+        );
+        setFetchedHolidays(rows);
+        setBackendTotalHolidays(
+          typeof payload?.total_holidays === 'number' ? payload.total_holidays : rows.length
+        );
+        setYearWiseCounts(
+          Array.isArray(payload?.year_wise_counts) ? payload.year_wise_counts : []
+        );
+        setMonthWiseCounts(
+          Array.isArray(payload?.month_wise_counts) ? payload.month_wise_counts : []
+        );
+        setIsLoadingOfficeHolidays(false);
+      }
+    };
+
+    loadHolidaysFromBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedYear, selectedMonthFilter, activeOfficeFilter, holidays, isSuperAdmin, allowedOfficeIds.join(',')]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setToast({ type, text });
@@ -121,10 +327,78 @@ export const HolidayManagement: React.FC = () => {
   };
 
   const yearHolidays = useMemo(() => {
-    return holidays
-      .filter((h) => Number(h.holiday_year ?? h.year) === selectedYear)
-      .sort((a, b) => new Date(a.holiday_date).getTime() - new Date(b.holiday_date).getTime());
-  }, [holidays, selectedYear]);
+    const sourceHolidays = fetchedHolidays ?? holidays;
+    return [...sourceHolidays].sort(
+      (a, b) => new Date(a.holiday_date).getTime() - new Date(b.holiday_date).getTime()
+    );
+  }, [fetchedHolidays, holidays]);
+
+  const selectedYearBackendCount = useMemo(() => {
+    const match = yearWiseCounts.find((y) => Number(y.year) === selectedYear);
+    return match ? match.total_holidays : backendTotalHolidays;
+  }, [yearWiseCounts, selectedYear, backendTotalHolidays]);
+
+  const selectedMonthBackendCount = useMemo(() => {
+    const match = monthWiseCounts.find(
+      (m) =>
+        Number(m.year) === selectedYear &&
+        String(m.month).toLowerCase() === cardMonth.toLowerCase()
+    );
+    return match ? match.total_holidays : 0;
+  }, [monthWiseCounts, selectedYear, cardMonth]);
+
+  const [cardMonthBackendCount, setCardMonthBackendCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchCardMonthCount = async () => {
+      if (!isSuperAdmin && activeOfficeFilter === 'all' && allowedOfficeIds.length > 0) {
+        const responses = await Promise.all(
+          allowedOfficeIds.map((oid) =>
+            holidaysApi.getAll({ year: selectedYear, month: cardMonth, office_id: oid })
+          )
+        );
+        if (!cancelled) {
+          const total = responses.reduce((sum, res) => {
+            const p = res.data as any;
+            const mc = Array.isArray(p?.month_wise_counts)
+              ? p.month_wise_counts.find(
+                  (m: any) =>
+                    Number(m.year) === selectedYear &&
+                    String(m.month).toLowerCase() === cardMonth.toLowerCase()
+                )
+              : null;
+            return sum + Number(mc?.total_holidays ?? p?.total_holidays ?? 0);
+          }, 0);
+          setCardMonthBackendCount(total);
+        }
+        return;
+      }
+
+      const res = await holidaysApi.getAll({
+        year: selectedYear,
+        month: cardMonth,
+        office_id: activeOfficeFilter !== 'all' ? activeOfficeFilter : undefined,
+      });
+      if (!cancelled) {
+        const p = res.data as any;
+        const mc = Array.isArray(p?.month_wise_counts)
+          ? p.month_wise_counts.find(
+              (m: any) =>
+                Number(m.year) === selectedYear &&
+                String(m.month).toLowerCase() === cardMonth.toLowerCase()
+            )
+          : null;
+        setCardMonthBackendCount(
+          mc ? Number(mc.total_holidays) : Number(p?.total_holidays ?? 0)
+        );
+      }
+    };
+    fetchCardMonthCount();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedYear, cardMonth, activeOfficeFilter, holidays, isSuperAdmin, allowedOfficeIds.join(',')]);
 
   const filteredHolidays = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -141,6 +415,14 @@ export const HolidayManagement: React.FC = () => {
       return true;
     });
   }, [yearHolidays, selectedMonthFilter, searchQuery]);
+
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedYear, selectedMonthFilter, searchQuery, activeOfficeFilter]);
+  const safePage = Math.min(currentPage, Math.max(1, Math.ceil(filteredHolidays.length / PAGE_SIZE)));
+  const paginatedHolidays = filteredHolidays.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const upcomingHoliday = useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -159,30 +441,54 @@ export const HolidayManagement: React.FC = () => {
     };
   }, [holidayDate]);
 
+  const getDefaultOfficeIds = () =>
+    activeOfficeFilter !== 'all' ? [activeOfficeFilter] : offices.map((o) => o.id);
+
   const handleOpenAdd = () => {
+    if (!canManage) return;
     setEditingHoliday(null);
     setHolidayReason('');
     setHolidayDate(`${selectedYear}-01-26`);
     setHolidayType('gazetted');
+    setHolidayOfficeIds(getDefaultOfficeIds());
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (h: Holiday) => {
+    if (!canManage) return;
+    const existingIds =
+      Array.isArray(h.office_ids) && h.office_ids.length > 0
+        ? h.office_ids
+        : h.office_id
+          ? [h.office_id]
+          : [];
     setEditingHoliday(h);
     setHolidayReason(h.holiday_reason || h.holiday_name || '');
     setHolidayDate(h.holiday_date);
     setHolidayType(h.holiday_type || 'gazetted');
+    setHolidayOfficeIds(existingIds);
     setIsModalOpen(true);
+  };
+
+  const toggleHolidayOffice = (id: string) => {
+    setHolidayOfficeIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManage) return;
     if (!holidayReason.trim()) {
       showToast('error', 'Holiday reason is required.');
       return;
     }
     if (!holidayDate || !derivedParts) {
       showToast('error', 'Please select a valid holiday date.');
+      return;
+    }
+    if (holidayOfficeIds.length === 0) {
+      showToast('error', 'Please select at least one office.');
       return;
     }
 
@@ -201,7 +507,8 @@ export const HolidayManagement: React.FC = () => {
       year: derivedParts.holiday_year,
       'no._of_holiday_current_year': countForYear,
       holiday_type: holidayType,
-      office_id: null,
+      office_id: holidayOfficeIds[0] || null,
+      office_ids: holidayOfficeIds,
       description: null,
     };
 
@@ -219,7 +526,14 @@ export const HolidayManagement: React.FC = () => {
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (confirm(`Delete holiday "${name}"?`)) {
+    if (!canManage) return;
+    const confirmed = await appConfirm({
+      title: 'Delete Holiday',
+      message: `Are you sure you want to delete holiday "${name}"?`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (confirmed) {
       const ok = await deleteHoliday(id);
       if (ok) showToast('success', `"${name}" removed from calendar.`);
     }
@@ -382,6 +696,10 @@ export const HolidayManagement: React.FC = () => {
   const handleImportValidRows = async () => {
     const validRows = parsedCsvRows.filter((r) => r.valid);
     if (validRows.length === 0) return;
+    if (importOfficeIds.length === 0) {
+      showToast('error', 'Please select at least one target office.');
+      return;
+    }
 
     setIsImporting(true);
     let importedCount = 0;
@@ -405,7 +723,8 @@ export const HolidayManagement: React.FC = () => {
         year: row.holiday_year,
         'no._of_holiday_current_year': runningCounts[row.holiday_year],
         holiday_type: 'gazetted',
-        office_id: null,
+        office_id: importOfficeIds[0] || null,
+        office_ids: importOfficeIds,
         description: null,
       });
       if (ok) importedCount++;
@@ -432,23 +751,30 @@ export const HolidayManagement: React.FC = () => {
             </h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Declare holidays individually or bulk-import from CSV. Synced directly with the Holiday database table.
+            {canManage
+              ? 'Declare office-wise holidays individually or bulk-import from CSV. Synced directly with the Holiday database table.'
+              : isSuperAdmin
+                ? 'View the official holiday calendar across all registered offices.'
+                : 'View the official holiday calendar for your assigned office.'}
           </p>
         </div>
 
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <button
-            onClick={() => {
-              setParsedCsvRows([]);
-              setCsvFileName('');
-              setIsImportModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Import CSV</span>
-          </button>
+          {canManage && (
+            <button
+              onClick={() => {
+                setParsedCsvRows([]);
+                setCsvFileName('');
+                setImportOfficeIds(getDefaultOfficeIds());
+                setIsImportModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Import CSV</span>
+            </button>
+          )}
 
           <button
             onClick={handleExportCSV}
@@ -458,13 +784,15 @@ export const HolidayManagement: React.FC = () => {
             <span>Export CSV</span>
           </button>
 
-          <button
-            onClick={handleOpenAdd}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold rounded-xl text-xs sm:text-sm shadow-md hover:shadow-lg transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Holiday</span>
-          </button>
+          {canManage && (
+            <button
+              onClick={handleOpenAdd}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold rounded-xl text-xs sm:text-sm shadow-md hover:shadow-lg transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Holiday</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -491,8 +819,8 @@ export const HolidayManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Quick Summary Cards (Backend-computed counts) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center gap-3.5 shadow-2xs">
           <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600">
             <CalendarDays className="w-5 h-5" />
@@ -501,13 +829,41 @@ export const HolidayManagement: React.FC = () => {
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Holidays in {selectedYear}
             </p>
-            <p className="text-xl font-extrabold text-slate-900">{yearHolidays.length}</p>
+            <p className="text-xl font-extrabold text-slate-900">{selectedYearBackendCount}</p>
           </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600 flex-shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {cardMonth} {selectedYear}
+              </p>
+              <p className="text-xl font-extrabold text-slate-900">
+                {cardMonthBackendCount ?? selectedMonthBackendCount}
+              </p>
+            </div>
+          </div>
+          <select
+            value={cardMonth}
+            onChange={(e) => setCardMonth(e.target.value)}
+            aria-label="Select month for count"
+            className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 focus:bg-white focus:outline-none cursor-pointer flex-shrink-0"
+          >
+            {MONTH_NAMES.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center gap-3.5 shadow-2xs">
           <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600">
-            <Sparkles className="w-5 h-5" />
+            <PartyPopper className="w-5 h-5" />
           </div>
           <div className="min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -524,9 +880,9 @@ export const HolidayManagement: React.FC = () => {
 
       {/* Filter & Search Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        {/* Year Selector Tabs */}
+        {/* Year Selector Tabs (Dynamic rolling 4-year window) */}
         <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
-          {[2025, 2026, 2027, 2028].map((yr) => (
+          {yearTabs.map((yr) => (
             <button
               key={yr}
               onClick={() => setSelectedYear(yr)}
@@ -560,11 +916,18 @@ export const HolidayManagement: React.FC = () => {
             className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none cursor-pointer"
           >
             <option value="all">All Months</option>
-            {MONTH_NAMES.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
+            {MONTH_NAMES.map((m) => {
+              const mc = monthWiseCounts.find(
+                (item) =>
+                  Number(item.year) === selectedYear &&
+                  String(item.month).toLowerCase() === m.toLowerCase()
+              );
+              return (
+                <option key={m} value={m}>
+                  {mc ? `${m} (${mc.total_holidays})` : m}
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
@@ -575,11 +938,12 @@ export const HolidayManagement: React.FC = () => {
           <div className="flex items-center gap-2">
             <CalendarDays className="w-4 h-4 text-blue-600" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-              Holiday List &bull; {selectedYear} ({filteredHolidays.length} Shown)
+              Holiday List &bull; {selectedYear}
+              {selectedMonthFilter !== 'all' ? ` • ${selectedMonthFilter}` : ''} ({backendTotalHolidays})
             </h3>
           </div>
           <span className="text-[11px] font-medium text-slate-500">
-            Total for {selectedYear}: {yearHolidays.length}
+            {isLoadingOfficeHolidays ? 'Loading...' : `Total: ${backendTotalHolidays}`}
           </span>
         </div>
 
@@ -588,28 +952,35 @@ export const HolidayManagement: React.FC = () => {
             <Calendar className="w-12 h-12 text-slate-300 mx-auto mb-3" />
             <h4 className="text-sm font-bold text-slate-700">No Holidays Found for {selectedYear}</h4>
             <p className="text-xs text-slate-400 mt-1 mb-4">
-              Add a holiday manually or import your annual holiday calendar from a CSV file.
+              {canManage
+                ? 'Add a holiday manually or import your annual holiday calendar from a CSV file.'
+                : 'No holidays have been published for this selection in this year yet.'}
             </p>
-            <div className="flex items-center justify-center gap-2">
-              <button
-                onClick={handleOpenAdd}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Holiday</span>
-              </button>
-              <button
-                onClick={() => setIsImportModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold rounded-xl text-xs transition cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import CSV</span>
-              </button>
-            </div>
+            {canManage && (
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  onClick={handleOpenAdd}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Holiday</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setImportOfficeIds(getDefaultOfficeIds());
+                    setIsImportModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold rounded-xl text-xs transition cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import CSV</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {filteredHolidays.map((h, index) => {
+            {paginatedHolidays.map((h, index) => {
               const dateObj = new Date(`${h.holiday_date}T00:00:00`);
               const isValidDate = !isNaN(dateObj.getTime());
               const displayMonth = h.holiday_month || (isValidDate ? MONTH_NAMES[dateObj.getMonth()] : '—');
@@ -654,38 +1025,64 @@ export const HolidayManagement: React.FC = () => {
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">
                           #{h['no._of_holiday_current_year'] ?? index + 1} of {displayYear}
                         </span>
+                        {(Array.isArray(h.office_ids) && h.office_ids.length > 0
+                          ? h.office_ids
+                          : h.office_id
+                            ? [h.office_id]
+                            : []
+                        ).map((oid) => {
+                          const off = offices.find((o) => o.id === oid);
+                          return (
+                            <span
+                              key={oid}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200"
+                            >
+                              <Building2 className="w-2.5 h-2.5" />
+                              {off ? off.office_code || off.office_name : oid.slice(0, 6)}
+                            </span>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 flex-shrink-0">
-                    <button
-                      onClick={() => handleOpenEdit(h)}
-                      title="Edit Holiday"
-                      className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer"
-                    >
-                      <Edit className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(h.id, reason)}
-                      title="Delete Holiday"
-                      className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {canManage && (
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        onClick={() => handleOpenEdit(h)}
+                        title="Edit Holiday"
+                        className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer"
+                      >
+                        <Edit className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(h.holiday_id || h.id, reason)}
+                        title="Delete Holiday"
+                        className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
+        <PaginationBar
+          totalItems={filteredHolidays.length}
+          pageSize={PAGE_SIZE}
+          currentPage={safePage}
+          onPageChange={setCurrentPage}
+          itemLabel="holidays"
+        />
       </div>
 
-      {/* ADD / EDIT HOLIDAY MODAL */}
-      {isModalOpen && (
+      {/* ADD / EDIT HOLIDAY MODAL (Super Admin Only) */}
+      {canManage && isModalOpen && (
         <div className="fixed inset-0 z-50 !mt-0 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-fade-in">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+          <div className="bg-white w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-fade-in">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50 flex-shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-lg bg-blue-100 text-blue-700">
                   <Calendar className="w-5 h-5" />
@@ -707,7 +1104,7 @@ export const HolidayManagement: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
               <div>
                 <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
                   Holiday Reason *
@@ -720,6 +1117,48 @@ export const HolidayManagement: React.FC = () => {
                   placeholder="e.g. Republic Day / Durga Puja / Independence Day"
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"
                 />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px]">
+                    Assigned Offices ({holidayOfficeIds.length} selected) *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHolidayOfficeIds(
+                        holidayOfficeIds.length === offices.length ? [] : offices.map((o) => o.id)
+                      )
+                    }
+                    className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    {holidayOfficeIds.length === offices.length ? 'Clear All' : 'Select All Offices'}
+                  </button>
+                </div>
+                <div className="max-h-36 overflow-y-auto border border-slate-300 rounded-xl bg-slate-50 p-2 space-y-1">
+                  {offices.map((off) => {
+                    const checked = holidayOfficeIds.includes(off.id);
+                    return (
+                      <label
+                        key={off.id}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition ${
+                          checked ? 'bg-blue-50 text-blue-900 font-semibold' : 'hover:bg-white text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleHolidayOffice(off.id)}
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        />
+                        <span className="truncate">
+                          {off.office_code ? `${off.office_code} — ${off.office_name}` : off.office_name}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
 
               <div>
@@ -773,8 +1212,8 @@ export const HolidayManagement: React.FC = () => {
         </div>
       )}
 
-      {/* CSV IMPORT MODAL */}
-      {isImportModalOpen && (
+      {/* CSV IMPORT MODAL (Super Admin Only) */}
+      {canManage && isImportModalOpen && (
         <div className="fixed inset-0 z-50 !mt-0 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] animate-fade-in">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50 flex-shrink-0">
@@ -800,6 +1239,54 @@ export const HolidayManagement: React.FC = () => {
             </div>
 
             <div className="p-6 space-y-4 overflow-y-auto">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px]">
+                    Target Offices ({importOfficeIds.length} selected) *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setImportOfficeIds(
+                        importOfficeIds.length === offices.length ? [] : offices.map((o) => o.id)
+                      )
+                    }
+                    className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    {importOfficeIds.length === offices.length ? 'Clear All' : 'Select All Offices'}
+                  </button>
+                </div>
+                <div className="max-h-32 overflow-y-auto border border-slate-300 rounded-xl bg-slate-50 p-2 space-y-1">
+                  {offices.map((off) => {
+                    const checked = importOfficeIds.includes(off.id);
+                    return (
+                      <label
+                        key={off.id}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition ${
+                          checked ? 'bg-blue-50 text-blue-900 font-semibold' : 'hover:bg-white text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setImportOfficeIds((prev) =>
+                              prev.includes(off.id)
+                                ? prev.filter((x) => x !== off.id)
+                                : [...prev, off.id]
+                            )
+                          }
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        />
+                        <span className="truncate">
+                          {off.office_code ? `${off.office_code} — ${off.office_name}` : off.office_name}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               <input
                 ref={csvInputRef}
                 type="file"
