@@ -1,5 +1,4 @@
 import React from 'react';
-import { Calendar } from 'lucide-react';
 
 interface AttendanceDateFilterProps {
   selectedDate: string;
@@ -49,14 +48,13 @@ export const AttendanceDateFilter: React.FC<AttendanceDateFilterProps> = ({
         Yesterday
       </button>
       <label
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+        className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
           isCustom
             ? 'bg-blue-50 border-blue-300 text-blue-700'
             : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
         }`}
         title="Select date from calendar"
       >
-        <Calendar className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
         <input
           type="date"
           max={todayIso}

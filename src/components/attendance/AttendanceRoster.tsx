@@ -141,11 +141,7 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
     try {
       const empOfficeId = employee.office_id || (employee as any).emp_official_id || selectedOfficeId;
       const [calRes, otRes] = await Promise.all([
-        attendanceApi.getCalendar({
-          emp_id: employee.id,
-          from: activeDate,
-          to: activeDate,
-        }),
+        attendanceApi.getCalendar(employee.id, activeDate, activeDate),
         attendanceApi.getOvertimeQueue({
           office_id: empOfficeId,
           status: 'all',
@@ -169,14 +165,16 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
 
   const staffStatusList = useMemo(() => {
     return filteredEmployees.map((emp) => {
-      const session = activeSessions.find((s) => s.employee_id === emp.id);
+      const session = activeSessions.find(
+        (s) => s.employee_id === emp.id && (!s.attendance_date || s.attendance_date.slice(0, 10) === activeDate)
+      );
       return {
         employee: emp,
         session: session || null,
         status: session ? session.active_status : 'absent',
       };
     });
-  }, [filteredEmployees, activeSessions]);
+  }, [filteredEmployees, activeSessions, activeDate]);
 
   const filteredRoster = useMemo(() => {
     return staffStatusList.filter(({ employee, session, status }) => {
@@ -240,57 +238,60 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
     <>
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         {/* Table controls */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <h3 className="font-bold text-slate-900 text-sm sm:text-base">
-              Daily Attendance Roster
-            </h3>
-            <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600">
-              {filteredRoster.length} staff
-            </span>
+        <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <h3 className="font-bold text-slate-900 text-sm sm:text-base whitespace-nowrap">
+                Daily Attendance Roster
+              </h3>
+              <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 whitespace-nowrap">
+                {filteredRoster.length} staff
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {/* Search Box */}
+              <div className="relative min-w-[210px] flex-1 sm:flex-initial">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search staff, code, role..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition"
+                />
+              </div>
+
+              {showDateFilter && (
+                <AttendanceDateFilter selectedDate={activeDate} onDateChange={handleDateChange} />
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {showDateFilter && (
-              <AttendanceDateFilter selectedDate={activeDate} onDateChange={handleDateChange} />
-            )}
-            {/* Search Box */}
-            <div className="relative min-w-[200px] flex-1 sm:flex-initial">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search staff, code, role..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition"
-              />
-            </div>
-
-            {/* Status Filter */}
-            <div className="flex flex-wrap items-center gap-1 py-0.5">
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'checked_in', label: 'Checked In' },
-                { id: 'working', label: 'Present' },
-                { id: 'on_break', label: 'Break' },
-                { id: 'excess_break', label: 'Excess Break' },
-                { id: 'on_official_work', label: 'Field Work' },
-                { id: 'checked_out', label: 'Checked Out' },
-                { id: 'absent', label: 'Absent' },
-              ].map((pill) => (
-                <button
-                  key={pill.id}
-                  onClick={() => setStatusFilter(pill.id)}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition whitespace-nowrap cursor-pointer ${
-                    statusFilter === pill.id
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {pill.label}
-                </button>
-              ))}
-            </div>
+          {/* Status Filter */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'checked_in', label: 'Checked In' },
+              { id: 'working', label: 'Present' },
+              { id: 'on_break', label: 'Break' },
+              { id: 'excess_break', label: 'Excess Break' },
+              { id: 'on_official_work', label: 'Field Work' },
+              { id: 'checked_out', label: 'Checked Out' },
+              { id: 'absent', label: 'Absent' },
+            ].map((pill) => (
+              <button
+                key={pill.id}
+                onClick={() => setStatusFilter(pill.id)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  statusFilter === pill.id
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -406,10 +407,17 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
                           </span>
                         )}
                         {status === 'absent' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-[#EF4444] border border-rose-200">
-                            <UserX className="w-3 h-3" />
-                            Absent
-                          </span>
+                          session?.attendance_status === 'absent' || activeDate !== todayIso ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-[#EF4444] border border-rose-200">
+                              <UserX className="w-3 h-3" />
+                              Absent
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              <Clock className="w-3 h-3" />
+                              Not Checked In
+                            </span>
+                          )
                         )}
                       </td>
 
@@ -466,9 +474,10 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
                                 todayDuty?.duration_minutes ??
                                 0
                             ) || 0;
+                          const reviewStatus = (session as any)?.office_visit_review_status || todayDuty?.approval_status;
                           const isVerified =
-                            (session?.approved_official_work_minutes ?? 0) > 0 ||
-                            todayDuty?.approval_status === 'approved';
+                            reviewStatus === 'approved' ||
+                            (session?.approved_official_work_minutes ?? 0) > 0;
 
                           if (!session && !todayDuty) {
                             return '--';

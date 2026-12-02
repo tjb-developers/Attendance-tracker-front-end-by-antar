@@ -43,56 +43,8 @@ function base64ToUint8(base64: string): Uint8Array {
   return bytes;
 }
 
-async function compressPdfToBase64(file: File): Promise<{
-  base64: string;
-  isCompressed: boolean;
-  originalBytes: number;
-  compressedBytes: number;
-}> {
-  const rawBuffer = await file.arrayBuffer();
-  const rawBytes = new Uint8Array(rawBuffer);
-
-  if (typeof CompressionStream !== 'undefined') {
-    try {
-      const cs = new CompressionStream('gzip');
-      const writer = cs.writable.getWriter();
-      writer.write(rawBytes);
-      writer.close();
-      const compressedBuffer = await new Response(cs.readable).arrayBuffer();
-      const compressedBytes = new Uint8Array(compressedBuffer);
-
-      // Use compressed bytes whenever smaller than original
-      if (compressedBytes.byteLength < rawBytes.byteLength) {
-        return {
-          base64: uint8ToBase64(compressedBytes),
-          isCompressed: true,
-          originalBytes: rawBytes.byteLength,
-          compressedBytes: compressedBytes.byteLength,
-        };
-      }
-    } catch {
-      // Fallback to uncompressed Base64 if CompressionStream fails
-    }
-  }
-
-  return {
-    base64: uint8ToBase64(rawBytes),
-    isCompressed: false,
-    originalBytes: rawBytes.byteLength,
-    compressedBytes: rawBytes.byteLength,
-  };
-}
-
-async function decompressBase64ToPdfBlob(base64: string, isCompressed?: boolean): Promise<Blob> {
+async function decompressBase64ToPdfBlob(base64: string): Promise<Blob> {
   const bytes = base64ToUint8(base64);
-  if (isCompressed && typeof DecompressionStream !== 'undefined') {
-    const ds = new DecompressionStream('gzip');
-    const writer = ds.writable.getWriter();
-    writer.write(bytes as unknown as BufferSource);
-    writer.close();
-    const outBuffer = await new Response(ds.readable).arrayBuffer();
-    return new Blob([outBuffer], { type: 'application/pdf' });
-  }
   return new Blob([bytes as unknown as BufferSource], { type: 'application/pdf' });
 }
 
@@ -112,6 +64,7 @@ export const Announcements: React.FC = () => {
     deleteAnnouncement,
     refreshData,
     offices,
+    filteredEmployees,
     selectedOfficeId,
   } = useApp();
 
@@ -236,6 +189,10 @@ export const Announcements: React.FC = () => {
         if (!matches) return false;
       }
       return true;
+    }).sort((a, b) => {
+      const tA = new Date(a.created_at || 0).getTime();
+      const tB = new Date(b.created_at || 0).getTime();
+      return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
     });
   }, [effectiveAnnouncements, searchTerm, typeFilter, selectedOfficeId, offices]);
 
@@ -269,9 +226,13 @@ export const Announcements: React.FC = () => {
   const [title, setTitle] = useState('');
   const [type, setType] = useState<AnnouncementType>('text');
   const [textContent, setTextContent] = useState('');
+  const [targetType, setTargetType] = useState<'office' | 'employee'>('office');
   const [targetOfficeId, setTargetOfficeId] = useState<string>(getDefaultOfficeId);
+  const [targetEmpIds, setTargetEmpIds] = useState<string[]>([]);
+  const [empSearchTerm, setEmpSearchTerm] = useState('');
 
-  // PDF Compression + Base64 state
+  // PDF state
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [pdfFileName, setPdfFileName] = useState('');
   const [pdfBase64, setPdfBase64] = useState('');
   const [isCompressed, setIsCompressed] = useState(false);
@@ -293,13 +254,17 @@ export const Announcements: React.FC = () => {
     setTitle('');
     setType('text');
     setTextContent('');
+    setPdfFile(null);
     setPdfFileName('');
     setPdfBase64('');
     setIsCompressed(false);
     setOriginalBytes(0);
     setCompressedBytes(0);
     setFormError(null);
+    setTargetType('office');
     setTargetOfficeId(getDefaultOfficeId());
+    setTargetEmpIds([]);
+    setEmpSearchTerm('');
     if (pdfInputRef.current) pdfInputRef.current.value = '';
   };
 
@@ -308,12 +273,23 @@ export const Announcements: React.FC = () => {
     setTitle(ann.announcement_title || ann.title || '');
     setTextContent(ann.announcement_text ?? ann.content ?? '');
     const existingPdf = ann.announcement_PDF || ann.pdf_url || ann.pdf_base64 || '';
+    setPdfFile(null);
     setPdfBase64(existingPdf);
     setPdfFileName(ann.file_name || (existingPdf ? 'Attached PDF' : ''));
     setIsCompressed(Boolean(ann.is_compressed));
     setOriginalBytes(ann.original_size_bytes || 0);
     setCompressedBytes(ann.compressed_size_bytes || 0);
+    const resolvedEmpIds = Array.isArray(ann.emp_ids)
+      ? ann.emp_ids
+      : ann.emp_id
+        ? [ann.emp_id]
+        : [];
+    const resolvedType: 'office' | 'employee' =
+      ann.target_type === 'employee' || resolvedEmpIds.length > 0 ? 'employee' : 'office';
+    setTargetType(resolvedType);
     setTargetOfficeId(ann.office_id || getDefaultOfficeId());
+    setTargetEmpIds(resolvedEmpIds);
+    setEmpSearchTerm('');
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -332,6 +308,7 @@ export const Announcements: React.FC = () => {
       const rawBuffer = await file.arrayBuffer();
       const rawBytes = new Uint8Array(rawBuffer);
       const dataUri = `data:application/pdf;base64,${uint8ToBase64(rawBytes)}`;
+      setPdfFile(file);
       setPdfFileName(file.name);
       setPdfBase64(dataUri);
       setIsCompressed(false);
@@ -357,8 +334,21 @@ export const Announcements: React.FC = () => {
       setFormError('Please enter announcement text or attach a PDF file (at least one is required).');
       return;
     }
-    if (!targetOfficeId) {
+    if (targetType === 'office' && (!targetOfficeId || targetOfficeId === 'all')) {
       setFormError('Please select a target office.');
+      return;
+    }
+    if (targetType === 'employee' && targetEmpIds.length === 0) {
+      setFormError('Please select at least one target employee.');
+      return;
+    }
+    const resolvedEmpOffice =
+      targetType === 'employee'
+        ? filteredEmployees.find((emp) => emp.id === targetEmpIds[0])?.office_id ||
+          (targetOfficeId && targetOfficeId !== 'all' ? targetOfficeId : offices[0]?.id || '')
+        : targetOfficeId;
+    if (!resolvedEmpOffice || resolvedEmpOffice === 'all') {
+      setFormError('Please select a valid target office.');
       return;
     }
     setFormError(null);
@@ -373,9 +363,19 @@ export const Announcements: React.FC = () => {
           type: computedType,
           content: hasText ? textContent.trim() : null,
           announcement_text: hasText ? textContent.trim() : null,
-          pdf_base64: hasPdf ? pdfBase64 : null,
-          announcement_PDF: hasPdf ? pdfBase64 : null,
-          office_id: targetOfficeId,
+          ...(hasPdf
+            ? {
+                pdf_base64: pdfBase64,
+                announcement_PDF: pdfBase64,
+                pdfFile,
+              }
+            : {}),
+          target_type: targetType,
+          target_scope: targetType === 'employee' ? 'employees' : 'office',
+          office_id: resolvedEmpOffice,
+          emp_ids: targetType === 'employee' ? targetEmpIds : [],
+          target_emp_ids: targetType === 'employee' ? targetEmpIds : [],
+          emp_id: targetType === 'employee' ? targetEmpIds[0] || null : null,
         })
       : await addAnnouncement({
           title: title.trim(),
@@ -383,13 +383,22 @@ export const Announcements: React.FC = () => {
           type: computedType,
           content: hasText ? textContent.trim() : null,
           announcement_text: hasText ? textContent.trim() : null,
-          pdf_base64: hasPdf ? pdfBase64 : null,
-          announcement_PDF: hasPdf ? pdfBase64 : null,
-          file_name: hasPdf ? pdfFileName : null,
-          is_compressed: hasPdf ? isCompressed : false,
-          original_size_bytes: hasPdf ? originalBytes : null,
-          compressed_size_bytes: hasPdf ? compressedBytes : null,
-          office_id: targetOfficeId,
+          ...(hasPdf
+            ? {
+                pdf_base64: pdfBase64,
+                announcement_PDF: pdfBase64,
+                pdfFile,
+                file_name: pdfFileName,
+                original_size_bytes: originalBytes,
+                compressed_size_bytes: compressedBytes,
+              }
+            : {}),
+          target_type: targetType,
+          target_scope: targetType === 'employee' ? 'employees' : 'office',
+          office_id: resolvedEmpOffice,
+          emp_ids: targetType === 'employee' ? targetEmpIds : [],
+          target_emp_ids: targetType === 'employee' ? targetEmpIds : [],
+          emp_id: targetType === 'employee' ? targetEmpIds[0] || null : null,
         });
     setIsSubmitting(false);
 
@@ -403,7 +412,10 @@ export const Announcements: React.FC = () => {
   };
 
   const handleOpenPdf = async (ann: Announcement, download = false) => {
-    const pdfVal = ann.announcement_PDF || ann.pdf_url || ann.pdf_base64;
+    const pdfVal =
+      cleanPdfValue(ann.pdf_url) ||
+      cleanPdfValue(ann.announcement_PDF) ||
+      cleanPdfValue(ann.pdf_base64);
     if (!pdfVal) return;
     try {
       if (/^https?:\/\//i.test(pdfVal)) {
@@ -412,6 +424,7 @@ export const Announcements: React.FC = () => {
           a.href = pdfVal;
           a.download = ann.file_name || `${ann.title}.pdf`;
           a.target = '_blank';
+          a.rel = 'noopener noreferrer';
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
@@ -421,7 +434,7 @@ export const Announcements: React.FC = () => {
         return;
       }
 
-      const blob = await decompressBase64ToPdfBlob(pdfVal, ann.is_compressed);
+      const blob = await decompressBase64ToPdfBlob(pdfVal);
       const url = URL.createObjectURL(blob);
       if (download) {
         const a = document.createElement('a');
@@ -946,7 +959,8 @@ export const Announcements: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        setPdfFileName('');
+                        setPdfFile(null);
+    setPdfFileName('');
                         setPdfBase64('');
                         setIsCompressed(false);
                         setOriginalBytes(0);
@@ -997,26 +1011,132 @@ export const Announcements: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
-                  Target Office <span className="text-rose-600">*</span>
-                </label>
-                <select
-                  required
-                  value={targetOfficeId}
-                  onChange={(e) => {
-                    setTargetOfficeId(e.target.value);
-                    if (formError) setFormError(null);
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold focus:bg-white focus:outline-none"
-                >
-                  <option value="">Select Target Office</option>
-                  {offices.map((off) => (
-                    <option key={off.id} value={off.id}>
-                      {off.office_name} {off.office_code ? `(${off.office_code})` : ''}
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1.5">
+                    Target Audience <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetType('office');
+                        if (formError) setFormError(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        targetType === 'office'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      Specific Office
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetType('employee');
+                        if (formError) setFormError(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        targetType === 'employee'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      Specific Employee(s)
+                    </button>
+                  </div>
+                </div>
+
+                {targetType === 'office' && (
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
+                      Target Office <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      required
+                      value={targetOfficeId}
+                      onChange={(e) => {
+                        setTargetOfficeId(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold focus:bg-white focus:outline-none"
+                    >
+                      <option value="">Select Target Office</option>
+                      {offices.map((off) => (
+                        <option key={off.id} value={off.id}>
+                          {off.office_name} {off.office_code ? `(${off.office_code})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {targetType === 'employee' && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700">
+                        Select Employees ({targetEmpIds.length} selected)
+                      </span>
+                      {targetEmpIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTargetEmpIds([])}
+                          className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Clear Selection
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Search employee name or code..."
+                      value={empSearchTerm}
+                      onChange={(e) => setEmpSearchTerm(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 bg-white border border-slate-200 rounded-lg">
+                      {filteredEmployees
+                        .filter((emp) => {
+                          const q = empSearchTerm.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            emp.full_name.toLowerCase().includes(q) ||
+                            (emp.employee_code || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((emp) => {
+                          const checked = targetEmpIds.includes(emp.id);
+                          return (
+                            <label
+                              key={emp.id}
+                              className="flex items-center gap-2 px-2.5 py-1.5 text-xs hover:bg-slate-50 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setTargetEmpIds((prev) => [...prev, emp.id]);
+                                  } else {
+                                    setTargetEmpIds((prev) => prev.filter((id) => id !== emp.id));
+                                  }
+                                  if (formError) setFormError(null);
+                                }}
+                                className="rounded border-slate-300 text-blue-600"
+                              />
+                              <span className="font-semibold text-slate-800 truncate">
+                                {emp.full_name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono ml-auto">
+                                {emp.employee_code}
+                              </span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">

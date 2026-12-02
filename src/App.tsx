@@ -8,6 +8,7 @@ import { Sidebar, ActiveTab } from './components/layout/Sidebar';
 import { TopHeader } from './components/layout/TopHeader';
 import { LiveDashboard } from './components/dashboard/LiveDashboard';
 import { AttendancePage } from './components/attendance/AttendancePage';
+import { RosterManagement } from './components/attendance/RosterManagement';
 import { EmployeeManagement } from './components/employees/EmployeeManagement';
 import { LeaveApprovalDesk } from './components/leave/LeaveApprovalDesk';
 import { OfficeOutDutyDesk } from './components/outduty/OfficeOutDutyDesk';
@@ -23,6 +24,7 @@ import { SystemAuditLogs } from './components/superadmin/SystemAuditLogs';
 const VALID_TABS: ActiveTab[] = [
   'dashboard',
   'attendance',
+  'rosters',
   'employees',
   'leave',
   'outduty',
@@ -125,6 +127,7 @@ export const AppContent: React.FC = () => {
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto animate-fade-in">
           {effectiveTab === 'dashboard' && <LiveDashboard onNavigate={setActiveTab} />}
           {effectiveTab === 'attendance' && <AttendancePage onNavigate={setActiveTab} />}
+          {effectiveTab === 'rosters' && <RosterManagement />}
           {effectiveTab === 'employees' && <EmployeeManagement />}
           {effectiveTab === 'leave' && <LeaveApprovalDesk />}
           {effectiveTab === 'outduty' && <OfficeOutDutyDesk />}

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { holidaysApi } from '../../services/apiClient';
+import { SpecialDatesSection } from './SpecialDatesSection';
 import {
   Calendar,
   Plus,
@@ -1077,6 +1078,9 @@ export const HolidayManagement: React.FC<HolidayManagementProps> = ({ readOnly =
           itemLabel="holidays"
         />
       </div>
+
+      {/* Special Programme / Function Dates */}
+      <SpecialDatesSection canManage={canManage} />
 
       {/* ADD / EDIT HOLIDAY MODAL (Super Admin Only) */}
       {canManage && isModalOpen && (

@@ -42,11 +42,11 @@ export const OvertimeApprovalDesk: React.FC = () => {
     setViewingDay(null);
     setLoadingDay(true);
     try {
-      const res = await attendanceApi.getCalendar({
-        emp_id: item.emp_id,
-        from: item.attendance_date,
-        to: item.attendance_date,
-      });
+      const res = await attendanceApi.getCalendar(
+        item.emp_id,
+        item.attendance_date,
+        item.attendance_date
+      );
       if (!res.error && Array.isArray(res.data?.days) && res.data.days.length > 0) {
         setViewingDay(res.data.days[0]);
       }
@@ -106,6 +106,12 @@ export const OvertimeApprovalDesk: React.FC = () => {
         if (!matches) return false;
       }
       return true;
+    }).sort((a, b) => {
+      const dateDiff = (b.attendance_date || '').localeCompare(a.attendance_date || '');
+      if (dateDiff !== 0) return dateDiff;
+      const tA = new Date(a.created_at || a.overtime_start_time || 0).getTime();
+      const tB = new Date(b.created_at || b.overtime_start_time || 0).getTime();
+      return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
     });
   }, [items, employees, offices, searchTerm, statusFilter]);
 
@@ -120,7 +126,7 @@ export const OvertimeApprovalDesk: React.FC = () => {
   const handleApprove = async (item: OvertimeQueueItem) => {
     setProcessingId(item.overtime_id);
     try {
-      const res = await attendanceApi.reviewOvertime(item.overtime_id, { decision: 'approved' });
+      const res = await attendanceApi.reviewOvertime(item.overtime_id, 'approved');
       if (res.error) {
         appAlert(`Failed to approve overtime: ${res.error}`, 'Error');
         return;
@@ -146,10 +152,11 @@ export const OvertimeApprovalDesk: React.FC = () => {
     }
     setProcessingId(rejectingItem.overtime_id);
     try {
-      const res = await attendanceApi.reviewOvertime(rejectingItem.overtime_id, {
-        decision: 'rejected',
-        reason: rejectionReason.trim(),
-      });
+      const res = await attendanceApi.reviewOvertime(
+        rejectingItem.overtime_id,
+        'rejected',
+        rejectionReason.trim()
+      );
       if (res.error) {
         appAlert(`Failed to reject overtime: ${res.error}`, 'Error');
         return;

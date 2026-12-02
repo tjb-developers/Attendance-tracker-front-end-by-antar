@@ -144,10 +144,7 @@ export const authApi = {
 };
 
 export const officesApi = {
-  getAll: (params?: { status?: string }) => {
-    const query = params?.status ? `?status=${params.status}` : '';
-    return apiRequest(`/offices${query}`, { method: 'GET' });
-  },
+  getAll: () => apiRequest('/offices', { method: 'GET' }),
   getById: (id: string) => apiRequest(`/offices/${id}`, { method: 'GET' }),
   create: (payload: any) =>
     apiRequest('/offices', { method: 'POST', body: JSON.stringify(payload) }),
@@ -158,7 +155,7 @@ export const officesApi = {
   updateCalibration: (id: string, payload: any) =>
     apiRequest(`/offices/${id}/calibration`, { method: 'PUT', body: JSON.stringify(payload) }),
   getBreakSchedule: (id: string, onDate?: string) => {
-    const q = onDate ? `?on_date=${encodeURIComponent(onDate)}` : '';
+    const q = onDate ? `?date=${encodeURIComponent(onDate)}` : '';
     return apiRequest(`/offices/${id}/break-schedule${q}`, { method: 'GET' });
   },
 };
@@ -195,66 +192,199 @@ export const employeesApi = {
     }),
   toggleStatus: (id: string, status: string) =>
     apiRequest(`/employees/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  getLeaveEntitlements: (empId: string, params?: { year?: number; month?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.year !== undefined) q.set('year', String(params.year));
+    if (params?.month !== undefined) q.set('month', String(params.month));
+    const qs = q.toString();
+    return apiRequest(`/employees/${empId}/leave-entitlements${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+    });
+  },
+  setLeaveEntitlements: (empId: string, leave_entitlements: any[]) =>
+    apiRequest(`/employees/${empId}/leave-entitlements`, {
+      method: 'PUT',
+      body: JSON.stringify({ leave_entitlements }),
+    }),
+  deleteLeaveEntitlement: (empId: string, entitlementId: string) =>
+    apiRequest(`/employees/${empId}/leave-entitlements/${entitlementId}`, {
+      method: 'DELETE',
+    }),
 };
 
 export const attendanceApi = {
-  getLive: (params?: { office_id?: string; date?: string }) => {
+  getAllSessions: (params?: {
+    office_id?: string;
+    emp_id?: string;
+    date?: string;
+    from?: string;
+    to?: string;
+    status?: string;
+  }) => {
     const q = new URLSearchParams();
     if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
+    if (params?.emp_id) q.set('emp_id', params.emp_id);
     if (params?.date) q.set('date', params.date);
-    return apiRequest(`/attendance/live?${q.toString()}`, { method: 'GET' });
+    if (params?.from) q.set('from', params.from);
+    if (params?.to) q.set('to', params.to);
+    if (params?.status && params.status !== 'all') q.set('status', params.status);
+    const qs = q.toString();
+    return apiRequest(`/attendance/sessions${qs ? `?${qs}` : ''}`, { method: 'GET' });
   },
-  getAllSessions: (params?: { office_id?: string; date?: string; search?: string }) => {
-    const q = new URLSearchParams();
-    if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
-    if (params?.date) q.set('date', params.date);
-    if (params?.search) q.set('search', params.search);
-    return apiRequest(`/attendance/sessions?${q.toString()}`, { method: 'GET' });
-  },
-  overrideSession: (sessionId: string, payload: any) =>
-    apiRequest(`/attendance/sessions/${sessionId}/override`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
   upsertOverride: (payload: any) =>
     apiRequest('/attendance/override', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getCalendar: (params: { from: string; to: string; emp_id?: string }) => {
-    const q = new URLSearchParams();
-    q.set('from', params.from);
-    q.set('to', params.to);
-    if (params.emp_id) q.set('emp_id', params.emp_id);
-    return apiRequest(`/attendance/calendar?${q.toString()}`, { method: 'GET' });
+  getCalendar: (empId: string, from: string, to: string) => {
+    const q = new URLSearchParams({ from, to });
+    return apiRequest(`/attendance/calendar/${empId}?${q.toString()}`, { method: 'GET' });
   },
-  getOvertimeQueue: (params?: { office_id?: string; status?: 'pending' | 'approved' | 'rejected' | 'all' }) => {
+  getOvertimeQueue: (params?: {
+    office_id?: string;
+    status?: 'pending' | 'approved' | 'rejected' | 'all';
+  }) => {
     const q = new URLSearchParams();
     if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
     if (params?.status) q.set('status', params.status);
-    return apiRequest(`/attendance/overtime?${q.toString()}`, { method: 'GET' });
+    const qs = q.toString();
+    return apiRequest(`/attendance/overtime${qs ? `?${qs}` : ''}`, { method: 'GET' });
   },
   reviewOvertime: (
     overtimeId: string,
-    payload: { decision: 'approved' | 'rejected'; reason?: string }
+    decision: 'approved' | 'rejected',
+    reason?: string
   ) =>
     apiRequest(`/attendance/overtime/${overtimeId}/review`, {
       method: 'PATCH',
+      body: JSON.stringify({
+        decision,
+        ...(decision === 'rejected' ? { reason } : {}),
+      }),
+    }),
+  getRosters: (params?: {
+    emp_id?: string;
+    office_id?: string;
+    from?: string;
+    to?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.emp_id) q.set('emp_id', params.emp_id);
+    if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
+    if (params?.from) q.set('from', params.from);
+    if (params?.to) q.set('to', params.to);
+    const qs = q.toString();
+    return apiRequest(`/attendance/rosters${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  },
+  setRoster: (payload: {
+    emp_id: string;
+    office_id?: string;
+    duty_date: string;
+    start_time: string;
+    end_time: string;
+    grace_minutes?: number;
+    break_start_time?: string;
+    break_end_time?: string;
+    day_type?: 'working_day' | 'official_holiday' | 'weekly_off';
+    notes?: string;
+  }) =>
+    apiRequest('/attendance/rosters', {
+      method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  deleteRoster: (rosterId: string) =>
+    apiRequest(`/attendance/rosters/${rosterId}`, { method: 'DELETE' }),
+  getSpecialDates: (params?: { office_id?: string; from?: string; to?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
+    if (params?.from) q.set('from', params.from);
+    if (params?.to) q.set('to', params.to);
+    const qs = q.toString();
+    return apiRequest(`/attendance/special-dates${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  },
+  setSpecialDate: (payload: {
+    office_id: string;
+    event_date: string;
+    event_name: string;
+    overtime_enabled?: boolean;
+    notes?: string;
+  }) =>
+    apiRequest('/attendance/special-dates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteSpecialDate: (specialDateId: string) =>
+    apiRequest(`/attendance/special-dates/${specialDateId}`, { method: 'DELETE' }),
+  markAbsent: (payload?: { target_date?: string; office_id?: string }) =>
+    apiRequest('/attendance/mark-absent', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  getFieldWorkQueue: (params?: {
+    office_id?: string;
+    status?: 'pending' | 'approved' | 'rejected' | 'all';
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
+    if (params?.status) q.set('status', params.status);
+    const qs = q.toString();
+    return apiRequest(`/attendance/field-work${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  },
+  reviewFieldWork: (
+    attendanceId: string,
+    decision: 'approved' | 'rejected',
+    reason?: string
+  ) =>
+    apiRequest(`/attendance/field-work/${attendanceId}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        decision,
+        ...(decision === 'rejected' ? { reason } : {}),
+      }),
     }),
 };
 
 export const leavesApi = {
-  getAll: (params?: { office_id?: string; status?: string }) => {
+  getAll: (params?: {
+    office_id?: string;
+    emp_id?: string;
+    status?: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'all';
+    from?: string;
+    to?: string;
+  }) => {
     const q = new URLSearchParams();
     if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
-    if (params?.status) q.set('status', params.status);
-    return apiRequest(`/leaves?${q.toString()}`, { method: 'GET' });
+    if (params?.emp_id) q.set('emp_id', params.emp_id);
+    if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.from) q.set('from', params.from);
+    if (params?.to) q.set('to', params.to);
+    const qs = q.toString();
+    return apiRequest(`/leaves${qs ? `?${qs}` : ''}`, { method: 'GET' });
   },
-  approve: (id: string, remarks?: string) =>
-    apiRequest(`/leaves/${id}/approve`, { method: 'POST', body: JSON.stringify({ remarks }) }),
-  reject: (id: string, rejection_reason: string) =>
-    apiRequest(`/leaves/${id}/reject`, { method: 'POST', body: JSON.stringify({ rejection_reason }) }),
+  apply: (payload: {
+    leave_type: 'CL' | 'PL' | 'EL';
+    leave_start_from: string;
+    leave_end_on: string;
+    no_of_leave?: number;
+    leave_reason: string;
+  }) =>
+    apiRequest('/leaves', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  review: (leaveId: string, decision: 'approved' | 'rejected', reason?: string) =>
+    apiRequest(`/leaves/${leaveId}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        decision,
+        ...(decision === 'rejected' ? { reason } : {}),
+      }),
+    }),
+  cancel: (leaveId: string, reason?: string) =>
+    apiRequest(`/leaves/${leaveId}/cancel`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...(reason ? { reason } : {}) }),
+    }),
 };
 
 export const officialDutiesApi = {
@@ -330,9 +460,15 @@ export const announcementsApi = {
   getById: (id: string) =>
     apiRequest(`/announcements/${id}`, { method: 'GET' }),
   create: (payload: any) =>
-    apiRequest('/announcements', { method: 'POST', body: JSON.stringify(payload) }),
+    apiRequest('/announcements', {
+      method: 'POST',
+      body: payload instanceof FormData ? payload : JSON.stringify(payload),
+    }),
   update: (id: string, payload: any) =>
-    apiRequest(`/announcements/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    apiRequest(`/announcements/${id}`, {
+      method: 'PATCH',
+      body: payload instanceof FormData ? payload : JSON.stringify(payload),
+    }),
   delete: (id: string) =>
     apiRequest(`/announcements/${id}`, { method: 'DELETE' }),
 };

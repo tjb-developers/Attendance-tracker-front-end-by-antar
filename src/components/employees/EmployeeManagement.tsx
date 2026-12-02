@@ -30,6 +30,12 @@ import {
 import { Employee } from '../../types';
 import { compressImageToWebP } from '../../utils/imageCompression';
 import { EmployeeAttendanceCalendarModal } from './EmployeeAttendanceCalendarModal';
+import {
+  LeaveEntitlementsEditor,
+  DraftEntitlement,
+  getDefaultDraftEntitlements,
+  serializeDraftEntitlements,
+} from './LeaveEntitlementsEditor';
 
 export const EmployeeManagement: React.FC = () => {
   const {
@@ -50,6 +56,9 @@ export const EmployeeManagement: React.FC = () => {
   const [viewingEmployee, setViewingEmployee] = useState<Employee | null>(null);
   const [isViewModalEditing, setIsViewModalEditing] = useState(false);
   const [calendarEmployee, setCalendarEmployee] = useState<Employee | null>(null);
+  const [draftEntitlements, setDraftEntitlements] = useState<DraftEntitlement[]>(
+    getDefaultDraftEntitlements
+  );
 
   // Add/Edit Form State (aligned with public."Employee" schema)
   const [formData, setFormData] = useState({
@@ -284,6 +293,7 @@ export const EmployeeManagement: React.FC = () => {
     setShowPassword(false);
     setShowConfirmPassword(false);
     setIsOfficeDropdownOpen(false);
+    setDraftEntitlements(getDefaultDraftEntitlements());
     clearPhoto();
     setFormError(null);
     setIsAddModalOpen(true);
@@ -318,6 +328,7 @@ export const EmployeeManagement: React.FC = () => {
     setShowPassword(false);
     setShowConfirmPassword(false);
     setIsOfficeDropdownOpen(false);
+    setDraftEntitlements(getDefaultDraftEntitlements());
     clearPhoto();
     setFormError(null);
   };
@@ -432,6 +443,7 @@ export const EmployeeManagement: React.FC = () => {
         status: 'active',
         role: 'employee',
         photoFile,
+        leave_entitlements: serializeDraftEntitlements(draftEntitlements),
       } as any);
       setIsSaving(false);
       if (ok) {
@@ -920,6 +932,8 @@ export const EmployeeManagement: React.FC = () => {
                   </p>
                 </div>
 
+                <LeaveEntitlementsEditor mode="manage" empId={viewingEmployee.id} />
+
                 <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
                   <button
                     type="button"
@@ -1363,6 +1377,14 @@ export const EmployeeManagement: React.FC = () => {
                     </button>
                   </div>
                 </div>
+              )}
+
+              {!viewingEmployee && (
+                <LeaveEntitlementsEditor
+                  mode="create"
+                  drafts={draftEntitlements}
+                  onChange={setDraftEntitlements}
+                />
               )}
 
               <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2.5">

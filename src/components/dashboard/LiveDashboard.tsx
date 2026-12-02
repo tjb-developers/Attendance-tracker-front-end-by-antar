@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { attendanceApi } from '../../services/apiClient';
+import { appAlert } from '../common/AppDialog';
 import { AttendanceRoster } from '../attendance/AttendanceRoster';
 import { AttendanceDateFilter, getTodayIso } from '../attendance/AttendanceDateFilter';
 import { AttendanceSession } from '../../types';
@@ -31,6 +33,7 @@ export const LiveDashboard: React.FC<LiveDashboardProps> = ({ onNavigate }) => {
     filteredEmployees,
     filteredSessions,
     fetchSessionsByDate,
+    refreshData,
     filteredLeaveRequests,
     filteredOfficialDutyRequests,
     excessBreakEmployees,
@@ -42,7 +45,31 @@ export const LiveDashboard: React.FC<LiveDashboardProps> = ({ onNavigate }) => {
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [dateSessions, setDateSessions] = useState<AttendanceSession[]>([]);
   const [loadingDateSessions, setLoadingDateSessions] = useState(false);
+  const [runningAbsentSweep, setRunningAbsentSweep] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+
+  const handleRunAbsentSweep = async () => {
+    setRunningAbsentSweep(true);
+    try {
+      const res = await attendanceApi.markAbsent({
+        target_date: selectedDate,
+        ...(selectedOfficeId !== 'all' ? { office_id: selectedOfficeId } : {}),
+      });
+      if (res.error) {
+        appAlert(`Absent sweep failed: ${res.error}`);
+        return;
+      }
+      if (selectedDate === todayIso) {
+        await refreshData();
+      } else {
+        const list = await fetchSessionsByDate(selectedDate);
+        setDateSessions(list);
+      }
+      appAlert(`Absent sweep completed for ${selectedDate}.`, 'Success');
+    } finally {
+      setRunningAbsentSweep(false);
+    }
+  };
 
   useEffect(() => {
     if (selectedDate === todayIso) return;
@@ -65,14 +92,16 @@ export const LiveDashboard: React.FC<LiveDashboardProps> = ({ onNavigate }) => {
   // Match sessions with employees
   const staffStatusList = useMemo(() => {
     return filteredEmployees.map((emp) => {
-      const session = activeSessions.find((s) => s.employee_id === emp.id);
+      const session = activeSessions.find(
+        (s) => s.employee_id === emp.id && (!s.attendance_date || s.attendance_date.slice(0, 10) === selectedDate)
+      );
       return {
         employee: emp,
         session: session || null,
         status: session ? session.active_status : 'absent',
       };
     });
-  }, [filteredEmployees, activeSessions]);
+  }, [filteredEmployees, activeSessions, selectedDate]);
 
   // Status Counts
   const totalStaff = filteredEmployees.length;
@@ -116,6 +145,15 @@ export const LiveDashboard: React.FC<LiveDashboardProps> = ({ onNavigate }) => {
         </div>
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           <AttendanceDateFilter selectedDate={selectedDate} onDateChange={setSelectedDate} />
+          <button
+            type="button"
+            disabled={runningAbsentSweep}
+            onClick={handleRunAbsentSweep}
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition cursor-pointer disabled:opacity-60"
+            title="Finalize absent status for employees who have not checked in"
+          >
+            {runningAbsentSweep ? 'Running Sweep...' : 'Run Absent Sweep'}
+          </button>
           <div className="text-xs font-medium text-slate-500 bg-white border border-slate-200 px-3 py-1.5 rounded-lg shadow-sm flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span>Live Geofence Radius: 100m</span>

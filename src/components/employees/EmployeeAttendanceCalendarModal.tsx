@@ -48,11 +48,7 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
     setLoading(true);
     setError(null);
     try {
-      const res = await attendanceApi.getCalendar({
-        emp_id: employee.id,
-        from,
-        to,
-      });
+      const res = await attendanceApi.getCalendar(employee.id, from, to);
       if (res.error) {
         setError(res.error);
         setDays([]);

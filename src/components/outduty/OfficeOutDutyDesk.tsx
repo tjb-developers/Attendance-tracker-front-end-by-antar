@@ -1,19 +1,17 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
+import { attendanceApi } from '../../services/apiClient';
 import { PaginationBar } from '../common/PaginationBar';
+import { appAlert } from '../common/AppDialog';
 import {
   Briefcase,
   CheckCircle2,
   XCircle,
   Clock,
   Search,
-  MapPin,
-  Calendar,
-  AlertCircle,
   X,
-  ExternalLink,
+  RefreshCw,
   ShieldCheck,
-  Building,
 } from 'lucide-react';
 import { OfficialDutyRequest } from '../../types';
 
@@ -21,12 +19,14 @@ export const OfficeOutDutyDesk: React.FC = () => {
   const {
     filteredOfficialDutyRequests,
     employees,
-    approveOfficialDuty,
-    rejectOfficialDuty,
+    selectedOfficeId,
+    refreshData,
   } = useApp();
 
+  const [fetchedDuties, setFetchedDuties] = useState<OfficialDutyRequest[] | null>(null);
+  const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [rejectingDuty, setRejectingDuty] = useState<OfficialDutyRequest | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [rejectionError, setRejectionError] = useState<string | null>(null);
@@ -34,32 +34,111 @@ export const OfficeOutDutyDesk: React.FC = () => {
   const [verificationRemarks, setVerificationRemarks] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
 
+  const loadFieldVisits = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await attendanceApi.getFieldWorkQueue({
+        office_id: selectedOfficeId,
+        status: 'all',
+      });
+      if (res.error || !res.data) {
+        setFetchedDuties(null);
+        return;
+      }
+      const rawList = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(res.data?.field_work)
+          ? res.data.field_work
+          : Array.isArray(res.data?.office_visits)
+            ? res.data.office_visits
+            : Array.isArray(res.data?.official_duties)
+              ? res.data.official_duties
+              : Array.isArray(res.data?.data)
+                ? res.data.data
+                : (Object.values(res.data).find(Array.isArray) as any[]) || [];
+
+      const visits: OfficialDutyRequest[] = rawList.map((d: any) => {
+        const empId = d.emp_id || d.employee_id || '';
+        const visitMins = Number(
+          d.office_visit_duration ??
+            d.duration_minutes ??
+            d.approved_official_work_minutes ??
+            d.pending_official_work_minutes ??
+            0
+        );
+        const status = (
+          d.office_visit_review_status ||
+          d.approval_status ||
+          (Number(d.approved_official_work_minutes ?? 0) > 0 ? 'approved' : 'pending')
+        ) as OfficialDutyRequest['approval_status'];
+        return {
+          id: d.attendance_id || d.id || `${empId}-${d.attendance_date}`,
+          session_id: d.attendance_id || d.session_id || d.id,
+          employee_id: empId,
+          office_id: d.office_id || d.actual_office_id || '',
+          attendance_date: d.attendance_date || '',
+          reason:
+            d.reason ||
+            [d.office_visit_start_reason, d.office_visit_end_reason]
+              .filter(Boolean)
+              .join(' — ') ||
+            'Field Work / Office Visit',
+          destination: d.destination || 'Field Visit',
+          start_time: d.office_visit_start_at || d.start_time || d.check_in_at || '',
+          end_time: d.office_visit_end_at || d.end_time || null,
+          duration_minutes: visitMins,
+          approval_status: status,
+          admin_remarks: d.office_visit_rejection_reason || d.admin_remarks || null,
+          evidence_latitude: d.office_visit_start_lat ?? d.evidence_latitude ?? d.check_in_latitude ?? null,
+          evidence_longitude: d.office_visit_start_long ?? d.evidence_longitude ?? d.check_in_longitude ?? null,
+          created_at: d.created_at || new Date().toISOString(),
+        };
+      });
+      setFetchedDuties(visits);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedOfficeId]);
+
+  useEffect(() => {
+    loadFieldVisits();
+  }, [loadFieldVisits]);
+
+  const sourceDuties = fetchedDuties ?? filteredOfficialDutyRequests;
+
   const displayDuties = useMemo(() => {
-    return filteredOfficialDutyRequests.filter((duty) => {
+    return sourceDuties.filter((duty) => {
       const emp = employees.find((e) => e.id === duty.employee_id);
+      const q = searchTerm.toLowerCase();
       const matchesSearch =
-        duty.reason.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (duty.destination && duty.destination.toLowerCase().includes(searchTerm.toLowerCase())) ||
-        (emp && emp.full_name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-        (emp && emp.employee_code.toLowerCase().includes(searchTerm.toLowerCase()));
+        (duty.reason || '').toLowerCase().includes(q) ||
+        (duty.destination && duty.destination.toLowerCase().includes(q)) ||
+        (emp && emp.full_name.toLowerCase().includes(q)) ||
+        (emp && emp.employee_code.toLowerCase().includes(q));
 
       if (!matchesSearch) return false;
       if (statusFilter === 'all') return true;
       return duty.approval_status === statusFilter;
+    }).sort((a, b) => {
+      const dateDiff = (b.attendance_date || '').localeCompare(a.attendance_date || '');
+      if (dateDiff !== 0) return dateDiff;
+      const tA = new Date(a.start_time || a.created_at || 0).getTime();
+      const tB = new Date(b.start_time || b.created_at || 0).getTime();
+      return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
     });
-  }, [filteredOfficialDutyRequests, employees, searchTerm, statusFilter]);
+  }, [sourceDuties, employees, searchTerm, statusFilter]);
 
   const PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, statusFilter]);
+  }, [searchTerm, statusFilter, selectedOfficeId]);
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(displayDuties.length / PAGE_SIZE)));
   const paginatedDuties = displayDuties.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  const pendingCount = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'pending').length;
-  const approvedCount = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'approved').length;
-  const rejectedCount = filteredOfficialDutyRequests.filter((d) => d.approval_status === 'rejected').length;
+  const pendingCount = sourceDuties.filter((d) => d.approval_status === 'pending').length;
+  const approvedCount = sourceDuties.filter((d) => d.approval_status === 'approved').length;
+  const rejectedCount = sourceDuties.filter((d) => d.approval_status === 'rejected').length;
 
   const openVerifyModal = (duty: OfficialDutyRequest) => {
     setVerifyingDuty(duty);
@@ -71,14 +150,14 @@ export const OfficeOutDutyDesk: React.FC = () => {
     if (!verifyingDuty) return;
     setIsVerifying(true);
     try {
-      const ok = await approveOfficialDuty(
-        verifyingDuty.id,
-        verificationRemarks.trim() || 'Verified and approved by Administration'
-      );
-      if (ok) {
-        setVerifyingDuty(null);
-        setVerificationRemarks('');
+      const res = await attendanceApi.reviewFieldWork(verifyingDuty.id, 'approved');
+      if (res.error) {
+        appAlert(`Failed to verify field work: ${res.error}`);
+        return;
       }
+      setVerifyingDuty(null);
+      setVerificationRemarks('');
+      await Promise.all([loadFieldVisits(), refreshData()]);
     } finally {
       setIsVerifying(false);
     }
@@ -90,16 +169,21 @@ export const OfficeOutDutyDesk: React.FC = () => {
     setRejectionError(null);
   };
 
-  const handleConfirmReject = (e: React.FormEvent) => {
+  const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectionReason.trim()) {
       setRejectionError('Rejection reason is mandatory.');
       return;
     }
-    if (rejectingDuty) {
-      rejectOfficialDuty(rejectingDuty.id, rejectionReason.trim());
-      setRejectingDuty(null);
+    if (!rejectingDuty) return;
+    const reason = rejectionReason.trim();
+    const res = await attendanceApi.reviewFieldWork(rejectingDuty.id, 'rejected', reason);
+    if (res.error) {
+      appAlert(`Failed to reject field work: ${res.error}`);
+      return;
     }
+    setRejectingDuty(null);
+    await Promise.all([loadFieldVisits(), refreshData()]);
   };
 
   const formatMins = (minutes?: number | null) => {
@@ -133,8 +217,8 @@ export const OfficeOutDutyDesk: React.FC = () => {
           </p>
         </div>
 
-        {/* Counter Pills */}
-        <div className="flex items-center gap-2">
+        {/* Counter Pills & Refresh */}
+        <div className="flex flex-wrap items-center gap-2">
           <div className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold">
             <span>Pending Duty: </span>
             <span className="font-extrabold">{pendingCount}</span>
@@ -143,6 +227,15 @@ export const OfficeOutDutyDesk: React.FC = () => {
             <span>Confirmed: </span>
             <span className="font-extrabold">{approvedCount}</span>
           </div>
+          <button
+            type="button"
+            onClick={loadFieldVisits}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
         </div>
       </div>
 
@@ -162,17 +255,17 @@ export const OfficeOutDutyDesk: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto">
-            {(['pending', 'approved', 'rejected', 'all'] as const).map((st) => (
+            {(['all', 'pending', 'approved', 'rejected'] as const).map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition whitespace-nowrap ${
+                className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition whitespace-nowrap cursor-pointer ${
                   statusFilter === st
                     ? 'bg-navy-900 text-white'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {st} ({st === 'pending' ? pendingCount : st === 'approved' ? approvedCount : st === 'rejected' ? rejectedCount : filteredOfficialDutyRequests.length})
+                {st} ({st === 'pending' ? pendingCount : st === 'approved' ? approvedCount : st === 'rejected' ? rejectedCount : sourceDuties.length})
               </button>
             ))}
           </div>
@@ -184,7 +277,6 @@ export const OfficeOutDutyDesk: React.FC = () => {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
                 <th className="py-3 px-4">Employee</th>
-                <th className="py-3 px-4">Destination & Evidence</th>
                 <th className="py-3 px-4">Purpose / Reason</th>
                 <th className="py-3 px-4">Interval Duration</th>
                 <th className="py-3 px-4">Date & Time Range</th>
@@ -195,13 +287,17 @@ export const OfficeOutDutyDesk: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {displayDuties.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-8 text-slate-400">
+                  <td colSpan={6} className="text-center py-8 text-slate-400">
                     No official duty applications found for this view.
                   </td>
                 </tr>
               ) : (
                 paginatedDuties.map((duty) => {
                   const emp = employees.find((e) => e.id === duty.employee_id);
+                  const photoUrl =
+                    (emp as any)?.emp_photo_url ||
+                    (emp as any)?.photo_url ||
+                    emp?.profile_photo_url;
                   const isPending = duty.approval_status === 'pending';
                   const isApproved = duty.approval_status === 'approved';
                   const isRejected = duty.approval_status === 'rejected';
@@ -211,8 +307,16 @@ export const OfficeOutDutyDesk: React.FC = () => {
                       {/* Employee */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-xs flex-shrink-0">
-                            {emp ? emp.full_name.charAt(0) : 'E'}
+                          <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-xs flex-shrink-0 overflow-hidden border border-blue-200">
+                            {photoUrl ? (
+                              <img
+                                src={photoUrl}
+                                alt={emp?.full_name || 'Employee'}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              emp ? emp.full_name.charAt(0) : 'E'
+                            )}
                           </div>
                           <div>
                             <p className="font-bold text-slate-900 text-xs">
@@ -222,21 +326,6 @@ export const OfficeOutDutyDesk: React.FC = () => {
                               {emp?.employee_code} &bull; {emp?.designation}
                             </p>
                           </div>
-                        </div>
-                      </td>
-
-                      {/* Destination & GPS Evidence */}
-                      <td className="py-3.5 px-4">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1 font-semibold text-slate-900 text-xs">
-                            <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-                            <span>{duty.destination || 'Field Work'}</span>
-                          </div>
-                          {duty.evidence_latitude && duty.evidence_longitude && (
-                            <span className="text-[10px] text-slate-500 font-mono block">
-                              GPS: {duty.evidence_latitude.toFixed(4)}, {duty.evidence_longitude.toFixed(4)}
-                            </span>
-                          )}
                         </div>
                       </td>
 

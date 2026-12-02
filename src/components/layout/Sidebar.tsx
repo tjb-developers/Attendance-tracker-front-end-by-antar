@@ -16,11 +16,13 @@ import {
   Megaphone,
   Clock,
   ClipboardCheck,
+  CalendarClock,
 } from 'lucide-react';
 
 export type ActiveTab =
   | 'dashboard'
   | 'attendance'
+  | 'rosters'
   | 'employees'
   | 'leave'
   | 'outduty'
@@ -130,6 +132,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="flex items-center gap-3">
                   <ClipboardCheck className="w-4 h-4 text-cyan-400" />
                   <span>Attendance</span>
+                </div>
+              </button>
+
+              <button
+                onClick={() => handleSelectTab('rosters')}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${activeTab === 'rosters'
+                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/30'
+                    : 'text-slate-300 hover:bg-[#1B263B] hover:text-white'
+                  }`}
+              >
+                <div className="flex items-center gap-3">
+                  <CalendarClock className="w-4 h-4 text-indigo-400" />
+                  <span>Roster Duty</span>
                 </div>
               </button>
 

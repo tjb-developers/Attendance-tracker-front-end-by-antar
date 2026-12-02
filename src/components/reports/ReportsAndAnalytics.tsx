@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { attendanceApi } from '../../services/apiClient';
 import { PaginationBar } from '../common/PaginationBar';
+import { EmployeeAttendanceCalendarModal } from '../employees/EmployeeAttendanceCalendarModal';
 import {
   BarChart3,
   Download,
@@ -15,14 +17,29 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { Employee, AttendanceSession } from '../../types';
+import { Employee, OvertimeQueueItem } from '../../types';
 
 export const ReportsAndAnalytics: React.FC = () => {
   const { filteredEmployees, filteredSessions, offices, selectedOfficeId } = useApp();
 
-  const [timeframe, setTimeframe] = useState<'date' | 'week' | 'month' | 'year'>('month');
-  const [selectedDate, setSelectedDate] = useState<string>('2026-11-23');
+  const [timeframe, setTimeframe] = useState<'week' | 'month' | 'year'>('month');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [approvedOvertime, setApprovedOvertime] = useState<OvertimeQueueItem[]>([]);
+  const [calendarEmployee, setCalendarEmployee] = useState<Employee | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    attendanceApi
+      .getOvertimeQueue({ office_id: selectedOfficeId, status: 'approved' })
+      .then((res) => {
+        if (!cancelled && !res.error && Array.isArray(res.data?.overtime)) {
+          setApprovedOvertime(res.data.overtime);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOfficeId]);
 
   // Daily target hours standard: 7 hours 30 mins = 450 minutes (10:00 AM to 05:30 PM minus 60m break = 390m or 450m shift)
   const STANDARD_DAILY_WORKING_MINS = 390;
@@ -41,15 +58,19 @@ export const ReportsAndAnalytics: React.FC = () => {
       const approvedDutyMins = empSessions.reduce((acc, s) => acc + s.approved_official_work_minutes, 0);
 
       // Expected working minutes
-      const totalWorkingDaysInPeriod = timeframe === 'date' ? 1 : timeframe === 'week' ? 5 : timeframe === 'month' ? 22 : 250;
+      const totalWorkingDaysInPeriod = timeframe === 'week' ? 5 : timeframe === 'month' ? 22 : 250;
       const expectedWorkingMins = daysPresent * STANDARD_DAILY_WORKING_MINS;
 
-      let overtimeMins = 0;
+      const empApprovedOtMins = approvedOvertime
+        .filter((o) => o.emp_id === emp.id)
+        .reduce((acc, o) => acc + (Number(o.overtime_duration) || 0), 0);
+
+      let overtimeMins = empApprovedOtMins;
       let deficitMins = 0;
 
-      if (totalWorkingMins > expectedWorkingMins) {
+      if (totalWorkingMins > expectedWorkingMins && overtimeMins === 0) {
         overtimeMins = totalWorkingMins - expectedWorkingMins;
-      } else {
+      } else if (totalWorkingMins < expectedWorkingMins) {
         deficitMins = expectedWorkingMins - totalWorkingMins;
       }
 
@@ -71,7 +92,7 @@ export const ReportsAndAnalytics: React.FC = () => {
         employee.designation.toLowerCase().includes(searchTerm.toLowerCase())
       );
     });
-  }, [filteredEmployees, filteredSessions, timeframe, searchTerm]);
+  }, [filteredEmployees, filteredSessions, approvedOvertime, timeframe, searchTerm]);
 
   const PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
@@ -246,29 +267,20 @@ export const ReportsAndAnalytics: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             {/* Timeframe selector */}
             <div className="flex items-center bg-slate-100 p-1 rounded-xl">
-              {(['date', 'week', 'month', 'year'] as const).map((tf) => (
+              {(['week', 'month', 'year'] as const).map((tf) => (
                 <button
                   key={tf}
                   onClick={() => setTimeframe(tf)}
-                  className={`px-3 py-1 text-xs font-bold capitalize rounded-lg transition ${
+                  className={`px-3 py-1 text-xs font-bold capitalize rounded-lg transition cursor-pointer ${
                     timeframe === tf
                       ? 'bg-navy-900 text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {tf === 'date' ? 'Single Date' : tf}
+                  {tf}
                 </button>
               ))}
             </div>
-
-            {timeframe === 'date' && (
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            )}
           </div>
 
           <div className="relative min-w-[220px]">
@@ -296,6 +308,7 @@ export const ReportsAndAnalytics: React.FC = () => {
                 <th className="py-3 px-4">Approved Field Work</th>
                 <th className="py-3 px-4 text-emerald-800">Overtime</th>
                 <th className="py-3 px-4 text-rose-800">Deficit Hours</th>
+                <th className="py-3 px-4 text-right">Calendar</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -335,6 +348,17 @@ export const ReportsAndAnalytics: React.FC = () => {
                   <td className="py-3.5 px-4 font-mono font-bold text-rose-600">
                     {row.deficitMins > 0 ? `-${formatHours(row.deficitMins)}` : '0.0 hrs'}
                   </td>
+
+                  <td className="py-3.5 px-4 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setCalendarEmployee(row.employee)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition cursor-pointer"
+                    >
+                      <Calendar className="w-3 h-3" />
+                      <span>Calendar</span>
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -348,6 +372,13 @@ export const ReportsAndAnalytics: React.FC = () => {
           itemLabel="employees"
         />
       </div>
+
+      {calendarEmployee && (
+        <EmployeeAttendanceCalendarModal
+          employee={calendarEmployee}
+          onClose={() => setCalendarEmployee(null)}
+        />
+      )}
     </div>
   );
 };

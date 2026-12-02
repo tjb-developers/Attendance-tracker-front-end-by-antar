@@ -17,26 +17,42 @@ import {
 import { LeaveRequest } from '../../types';
 
 export const LeaveApprovalDesk: React.FC = () => {
-  const { filteredLeaveRequests, employees, approveLeave, rejectLeave, isSuperAdmin } = useApp();
+  const {
+    filteredLeaveRequests,
+    employees,
+    selectedOfficeId,
+    approveLeave,
+    rejectLeave,
+    cancelLeave,
+  } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'cancelled'>('all');
   const [rejectingLeave, setRejectingLeave] = useState<LeaveRequest | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [rejectionError, setRejectionError] = useState<string | null>(null);
+  const [cancellingLeave, setCancellingLeave] = useState<LeaveRequest | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
 
   const displayLeaves = useMemo(() => {
     return filteredLeaveRequests.filter((leave) => {
       const emp = employees.find((e) => e.id === leave.employee_id);
+      const q = searchTerm.toLowerCase();
       const matchesSearch =
-        leave.leave_type.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        leave.reason.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (emp && emp.full_name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-        (emp && emp.employee_code.toLowerCase().includes(searchTerm.toLowerCase()));
+        (leave.leave_type || '').toLowerCase().includes(q) ||
+        (leave.reason || '').toLowerCase().includes(q) ||
+        (leave.emp_name || '').toLowerCase().includes(q) ||
+        (leave.employee_code || '').toLowerCase().includes(q) ||
+        (emp && emp.full_name.toLowerCase().includes(q)) ||
+        (emp && emp.employee_code.toLowerCase().includes(q));
 
       if (!matchesSearch) return false;
       if (statusFilter === 'all') return true;
       return leave.status === statusFilter;
+    }).sort((a, b) => {
+      const tA = new Date(a.leave_applied_date || a.created_at || a.start_date || 0).getTime();
+      const tB = new Date(b.leave_applied_date || b.created_at || b.start_date || 0).getTime();
+      return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
     });
   }, [filteredLeaveRequests, employees, searchTerm, statusFilter]);
 
@@ -44,16 +60,29 @@ export const LeaveApprovalDesk: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, statusFilter]);
+  }, [searchTerm, statusFilter, selectedOfficeId]);
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(displayLeaves.length / PAGE_SIZE)));
   const paginatedLeaves = displayLeaves.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const pendingCount = filteredLeaveRequests.filter((l) => l.status === 'pending').length;
   const approvedCount = filteredLeaveRequests.filter((l) => l.status === 'approved').length;
   const rejectedCount = filteredLeaveRequests.filter((l) => l.status === 'rejected').length;
+  const cancelledCount = filteredLeaveRequests.filter((l) => l.status === 'cancelled').length;
 
   const handleApprove = (leaveId: string) => {
-    approveLeave(leaveId, 'Approved by Administrative Desk');
+    approveLeave(leaveId);
+  };
+
+  const openCancelModal = (leave: LeaveRequest) => {
+    setCancellingLeave(leave);
+    setCancelReason('');
+  };
+
+  const handleConfirmCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancellingLeave) return;
+    await cancelLeave(cancellingLeave.id, cancelReason.trim() || undefined);
+    setCancellingLeave(null);
   };
 
   const openRejectModal = (leave: LeaveRequest) => {
@@ -74,11 +103,21 @@ export const LeaveApprovalDesk: React.FC = () => {
     }
   };
 
+  const getLeaveTypeLabel = (type: string) => {
+    const t = String(type || '').toUpperCase();
+    if (t === 'CL') return 'CL — Casual';
+    if (t === 'PL') return 'PL — Privilege';
+    if (t === 'EL') return 'EL — Earned';
+    return type;
+  };
+
   const getLeaveTypeBadge = (type: string) => {
-    const t = type.toLowerCase();
-    if (t.includes('casual')) {
+    const t = String(type || '').toLowerCase();
+    if (t === 'cl' || t.includes('casual')) {
       return 'bg-blue-50 text-blue-700 border-blue-200';
-    } else if (t.includes('earned')) {
+    } else if (t === 'pl' || t.includes('privilege')) {
+      return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+    } else if (t === 'el' || t.includes('earned')) {
       return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     } else if (t.includes('medical')) {
       return 'bg-amber-50 text-amber-700 border-amber-200';
@@ -102,7 +141,7 @@ export const LeaveApprovalDesk: React.FC = () => {
         </div>
 
         {/* Status Counter Chips */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="px-3 py-1.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900 text-xs font-semibold">
             <span>Pending: </span>
             <span className="font-extrabold">{pendingCount}</span>
@@ -110,6 +149,10 @@ export const LeaveApprovalDesk: React.FC = () => {
           <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold">
             <span>Approved: </span>
             <span className="font-extrabold">{approvedCount}</span>
+          </div>
+          <div className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold">
+            <span>Rejected: </span>
+            <span className="font-extrabold">{rejectedCount}</span>
           </div>
         </div>
       </div>
@@ -130,17 +173,17 @@ export const LeaveApprovalDesk: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto">
-            {(['pending', 'approved', 'rejected', 'all'] as const).map((st) => (
+            {(['all', 'pending', 'approved', 'rejected', 'cancelled'] as const).map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition whitespace-nowrap ${
+                className={`px-3 py-1 text-xs font-semibold rounded-lg capitalize transition whitespace-nowrap cursor-pointer ${
                   statusFilter === st
                     ? 'bg-navy-900 text-white'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {st} ({st === 'pending' ? pendingCount : st === 'approved' ? approvedCount : st === 'rejected' ? rejectedCount : filteredLeaveRequests.length})
+                {st} ({st === 'pending' ? pendingCount : st === 'approved' ? approvedCount : st === 'rejected' ? rejectedCount : st === 'cancelled' ? cancelledCount : filteredLeaveRequests.length})
               </button>
             ))}
           </div>
@@ -170,17 +213,32 @@ export const LeaveApprovalDesk: React.FC = () => {
               ) : (
                 paginatedLeaves.map((leave) => {
                   const emp = employees.find((e) => e.id === leave.employee_id);
+                  const photoUrl =
+                    (emp as any)?.emp_photo_url ||
+                    (emp as any)?.photo_url ||
+                    emp?.profile_photo_url;
                   const isPending = leave.status === 'pending';
                   const isApproved = leave.status === 'approved';
                   const isRejected = leave.status === 'rejected';
+                  const isCancelled = leave.status === 'cancelled';
+                  const todayIso = new Date().toLocaleDateString('en-CA');
+                  const canCancelApproved = isApproved && leave.start_date >= todayIso;
 
                   return (
                     <tr key={leave.id} className="hover:bg-slate-50/80 transition">
                       {/* Employee */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-purple-100 text-purple-700 font-bold flex items-center justify-center text-xs flex-shrink-0">
-                            {emp ? emp.full_name.charAt(0) : 'E'}
+                          <div className="w-8 h-8 rounded-full bg-purple-100 text-purple-700 font-bold flex items-center justify-center text-xs flex-shrink-0 overflow-hidden border border-purple-200">
+                            {photoUrl ? (
+                              <img
+                                src={photoUrl}
+                                alt={emp?.full_name || leave.emp_name || 'Employee'}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              (emp?.full_name || leave.emp_name || 'E').charAt(0)
+                            )}
                           </div>
                           <div>
                             <p className="font-bold text-slate-900 text-xs">
@@ -200,7 +258,7 @@ export const LeaveApprovalDesk: React.FC = () => {
                             leave.leave_type
                           )}`}
                         >
-                          {leave.leave_type}
+                          {getLeaveTypeLabel(leave.leave_type)}
                         </span>
                       </td>
 
@@ -260,9 +318,22 @@ export const LeaveApprovalDesk: React.FC = () => {
                               <XCircle className="w-3 h-3" />
                               Rejected
                             </span>
-                            {leave.admin_remarks && (
+                            {(leave.review_reason || leave.admin_remarks) && (
                               <p className="text-[10px] text-rose-700 mt-1 line-clamp-1 font-medium">
-                                Reason: {leave.admin_remarks}
+                                Reason: {leave.review_reason || leave.admin_remarks}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {isCancelled && (
+                          <div>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              <XCircle className="w-3 h-3" />
+                              Cancelled
+                            </span>
+                            {(leave.review_reason || leave.admin_remarks) && (
+                              <p className="text-[10px] text-slate-500 mt-1 line-clamp-1">
+                                {leave.review_reason || leave.admin_remarks}
                               </p>
                             )}
                           </div>
@@ -272,10 +343,10 @@ export const LeaveApprovalDesk: React.FC = () => {
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right">
                         {isPending ? (
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                             <button
                               onClick={() => handleApprove(leave.id)}
-                              className="px-2.5 py-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg shadow-xs transition flex items-center gap-1"
+                              className="px-2.5 py-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer"
                               title="One-click Approve"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -284,13 +355,29 @@ export const LeaveApprovalDesk: React.FC = () => {
 
                             <button
                               onClick={() => openRejectModal(leave)}
-                              className="px-2.5 py-1 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition flex items-center gap-1"
+                              className="px-2.5 py-1 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg transition flex items-center gap-1 cursor-pointer"
                               title="Reject with mandatory remark"
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               <span>Reject</span>
                             </button>
+
+                            <button
+                              onClick={() => openCancelModal(leave)}
+                              className="px-2 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer"
+                              title="Cancel Leave"
+                            >
+                              Cancel
+                            </button>
                           </div>
+                        ) : canCancelApproved ? (
+                          <button
+                            onClick={() => openCancelModal(leave)}
+                            className="px-2.5 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer"
+                            title="Cancel upcoming approved leave"
+                          >
+                            Cancel
+                          </button>
                         ) : (
                           <span className="text-[11px] text-slate-400">Decided</span>
                         )}
@@ -371,6 +458,62 @@ export const LeaveApprovalDesk: React.FC = () => {
                   className="px-4 py-2 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm"
                 >
                   Confirm Rejection
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Cancel Leave Modal */}
+      {cancellingLeave && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-fade-in">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <h3 className="font-bold text-sm sm:text-base">Cancel Leave Application</h3>
+              <button
+                onClick={() => setCancellingLeave(null)}
+                className="text-slate-300 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmCancel} className="p-6 space-y-4 text-xs">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-800">
+                <p className="font-bold mb-1">
+                  {cancellingLeave.emp_name ||
+                    employees.find((e) => e.id === cancellingLeave.employee_id)?.full_name ||
+                    'Employee'}
+                </p>
+                <p className="text-[11px]">
+                  {getLeaveTypeLabel(cancellingLeave.leave_type)} &bull; {cancellingLeave.total_days} days (
+                  {cancellingLeave.start_date} to {cancellingLeave.end_date})
+                </p>
+              </div>
+              <div>
+                <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
+                  Cancellation Reason (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="Optional reason for cancelling leave..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"
+                />
+              </div>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCancellingLeave(null)}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Keep Leave
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm cursor-pointer"
+                >
+                  Confirm Cancel
                 </button>
               </div>
             </form>

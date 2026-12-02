@@ -20,7 +20,10 @@ export type IntervalType =
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'not_applicable';
 
+export type LeaveCategory = 'CL' | 'PL' | 'EL';
+
 export type LeaveType =
+  | LeaveCategory
   | 'casual_leave'
   | 'earned_leave'
   | 'medical_leave'
@@ -29,6 +32,20 @@ export type LeaveType =
   | 'Earned Leave'
   | 'Medical Leave'
   | 'Emergency Leave';
+
+export interface EmployeeLeaveEntitlement {
+  entitlement_id?: string;
+  id?: string;
+  emp_id: string;
+  leave_category: LeaveCategory;
+  period_type: 'monthly' | 'annual';
+  period_year: number;
+  period_month?: number | null;
+  allocated_days: number;
+  used_days?: number;
+  remaining_days?: number;
+  is_applicable: boolean;
+}
 
 export interface Office {
   id: string;
@@ -101,16 +118,28 @@ export interface Employee {
 export interface AttendanceSession {
   id: string;
   employee_id: string;
+  emp_id?: string;
   office_id: string;
   attendance_date: string; // YYYY-MM-DD
-  check_in_time: string;   // ISO timestamp
+  attendance_status?: 'in_progress' | 'present' | 'absent' | string;
+  check_in?: boolean;
+  check_out?: boolean;
+  check_in_time: string | null;   // ISO timestamp
   check_out_time?: string | null;
-  active_status: SessionStatus;
+  check_in_at?: string | null;
+  check_out_at?: string | null;
+  active_status: SessionStatus | 'absent' | 'on_leave' | 'official_holiday' | 'weekly_off';
   office_working_minutes: number;
   actual_break_minutes: number;
+  break_duration?: number;
+  office_visit_duration?: number;
+  regular_work_duration?: number;
+  total_work_duration?: number;
+  total_overtime_duration?: number;
   approved_official_work_minutes: number;
   pending_official_work_minutes: number;
   confirmed_working_minutes: number;
+  day_type?: string;
   check_in_latitude: number;
   check_in_longitude: number;
   check_in_distance_meters: number;
@@ -118,6 +147,7 @@ export interface AttendanceSession {
   check_out_longitude?: number | null;
   check_out_distance_meters?: number | null;
   is_finalized: boolean;
+  persisted_attendance?: boolean;
   created_at?: string;
   updated_at?: string;
   // Joined or augmented fields
@@ -139,16 +169,28 @@ export interface AttendanceInterval {
   created_at?: string;
 }
 
+export type LeaveStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
 export interface LeaveRequest {
   id: string;
+  emp_id?: string;
+  emp_name?: string;
+  employee_code?: string;
   employee_id: string;
   office_id: string;
-  leave_type: LeaveType;
+  leave_type: LeaveCategory | LeaveType;
+  leave_applied_date?: string;
+  leave_start_from?: string;
+  leave_end_on?: string;
+  no_of_leave?: number;
+  leave_reason?: string;
+  leave_status?: LeaveStatus;
+  review_reason?: string | null;
   start_date: string; // YYYY-MM-DD
   end_date: string;   // YYYY-MM-DD
   total_days: number;
   reason: string;
-  status: ApprovalStatus;
+  status: ApprovalStatus | LeaveStatus;
   reviewed_by?: string | null;
   reviewed_at?: string | null;
   admin_remarks?: string | null;
@@ -249,6 +291,7 @@ export interface Holiday {
 }
 
 export type AnnouncementType = 'text' | 'pdf' | 'both';
+export type AnnouncementTargetType = 'all' | 'office' | 'employee';
 
 export interface Announcement {
   id: string;
@@ -264,7 +307,12 @@ export interface Announcement {
   is_compressed?: boolean;
   original_size_bytes?: number | null;
   compressed_size_bytes?: number | null;
+  target_type?: AnnouncementTargetType;
+  target_scope?: 'office' | 'all_employees' | 'employees';
   office_id?: string | null;
+  emp_id?: string | null;
+  emp_ids?: string[];
+  target_emp_ids?: string[];
   created_by?: string;
   created_by_role?: UserRole;
   created_at: string;
@@ -371,6 +419,37 @@ export interface OvertimeQueueItem {
   overtime_reason?: string | null;
   office_visit_start_reason?: string | null;
   office_visit_end_reason?: string | null;
+}
+
+export type OvertimeEntry = OvertimeQueueItem;
+
+export interface EmployeeRoster {
+  roster_id?: string;
+  id?: string;
+  emp_id: string;
+  office_id?: string;
+  duty_date: string;
+  start_time: string;
+  end_time: string;
+  grace_minutes?: number | null;
+  break_start_time?: string | null;
+  break_end_time?: string | null;
+  day_type?: 'working_day' | 'official_holiday' | 'weekly_off';
+  notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SpecialAttendanceDate {
+  special_date_id?: string;
+  id?: string;
+  office_id: string;
+  event_date: string;
+  event_name: string;
+  overtime_enabled: boolean;
+  notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 

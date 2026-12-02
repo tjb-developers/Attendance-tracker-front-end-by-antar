@@ -20,9 +20,6 @@ import {
   employeesApi,
   attendanceApi,
   leavesApi,
-  officialDutiesApi,
-  correctionsApi,
-  auditLogsApi,
   holidaysApi,
   announcementsApi,
   setAuthToken,
@@ -98,9 +95,12 @@ interface AppContextType {
   deleteHoliday: (id: string) => Promise<boolean>;
 
   addAnnouncement: (
-    announcementData: Omit<Announcement, 'id' | 'created_at'>
+    announcementData: Omit<Announcement, 'id' | 'created_at'> & { pdfFile?: File | null }
   ) => Promise<boolean>;
-  updateAnnouncement: (id: string, announcementData: Partial<Announcement>) => Promise<boolean>;
+  updateAnnouncement: (
+    id: string,
+    announcementData: Partial<Announcement> & { pdfFile?: File | null }
+  ) => Promise<boolean>;
   deleteAnnouncement: (id: string) => Promise<boolean>;
 
   updateProfile: (profileData: {
@@ -152,8 +152,9 @@ interface AppContextType {
     }
   ) => Promise<boolean>;
 
-  approveLeave: (leaveId: string, remarks?: string) => Promise<boolean>;
+  approveLeave: (leaveId: string) => Promise<boolean>;
   rejectLeave: (leaveId: string, rejectionReason: string) => Promise<boolean>;
+  cancelLeave: (leaveId: string, reason?: string) => Promise<boolean>;
 
   approveOfficialDuty: (dutyId: string, remarks?: string) => Promise<boolean>;
   rejectOfficialDuty: (dutyId: string, rejectionReason: string) => Promise<boolean>;
@@ -372,6 +373,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (Array.isArray(payload?.results)) return payload.results;
     if (Array.isArray(payload?.offices)) return payload.offices;
     if (Array.isArray(payload?.holidays)) return payload.holidays;
+    if (Array.isArray(payload?.leaves)) return payload.leaves;
+    if (Array.isArray(payload?.rosters)) return payload.rosters;
+    if (Array.isArray(payload?.special_dates)) return payload.special_dates;
+    if (Array.isArray(payload?.leave_entitlements)) return payload.leave_entitlements;
+    if (Array.isArray(payload?.overtime)) return payload.overtime;
+    if (Array.isArray(payload?.days)) return payload.days;
     if (Array.isArray(payload?.data?.announcements)) return payload.data.announcements;
     if (Array.isArray(payload?.data?.items)) return payload.data.items;
     if (Array.isArray(payload?.data?.rows)) return payload.data.rows;
@@ -448,13 +455,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const checkIn = s.check_in_time || s.check_in_at || null;
     const checkOut = s.check_out_time || s.check_out_at || null;
     const rawStatus = String(
-      s.active_status || s.attendance_status || s.status || ''
+      s.active_status || s.attendance_status || s.attendance_stauts || s.status || ''
     ).toLowerCase();
 
     let activeStatus: any = rawStatus || 'absent';
     const isBreakOpen = Boolean(s.on_break || (s.break_start_at && !s.break_end_at));
     const isVisitOpen = Boolean(s.on_official_work || (s.office_visit_start_at && !s.office_visit_end_at));
-    if (checkIn) {
+    if (rawStatus === 'absent') {
+      activeStatus = 'absent';
+    } else if (checkIn) {
       activeStatus = checkOut
         ? 'checked_out'
         : isBreakOpen
@@ -469,8 +478,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } else if (
       rawStatus === 'not_checked_in' ||
       rawStatus === 'scheduled' ||
-      rawStatus === 'not_joined' ||
-      rawStatus === 'absent'
+      rawStatus === 'not_joined'
     ) {
       activeStatus = 'absent';
     } else if (rawStatus === 'on_leave' || rawStatus === 'official_holiday' || rawStatus === 'weekly_off') {
@@ -488,16 +496,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ...s,
       id: s.id || s.attendance_id || `${empId}-${s.attendance_date || s.day || 'today'}`,
       employee_id: empId,
+      emp_id: empId,
       office_id: s.office_id || s.actual_office_id || emp?.office_id || '',
       attendance_date: s.attendance_date || s.day || new Date().toLocaleDateString('en-CA'),
+      attendance_status: rawStatus || undefined,
+      check_in: Boolean(s.check_in ?? checkIn),
+      check_out: Boolean(s.check_out ?? checkOut),
       check_in_time: checkIn,
       check_out_time: checkOut,
+      check_in_at: checkIn,
+      check_out_at: checkOut,
       active_status: activeStatus,
       active_working_minutes: isNaN(activeMins) ? 0 : activeMins,
       office_working_minutes: Number(s.office_working_minutes ?? regularMins) || 0,
       actual_break_minutes: Number(s.actual_break_minutes ?? s.break_duration ?? s.break_minutes ?? 0) || 0,
       break_duration: Number(s.break_duration ?? s.actual_break_minutes ?? s.break_minutes ?? 0) || 0,
       office_visit_duration: Number(s.office_visit_duration ?? s.approved_official_work_minutes ?? s.pending_official_work_minutes ?? 0) || 0,
+      regular_work_duration: Number(s.regular_work_duration ?? regularMins) || 0,
+      total_work_duration: Number(s.total_work_duration ?? regularMins) || 0,
       unapproved_official_work_minutes: Number(s.unapproved_official_work_minutes ?? s.office_visit_duration ?? 0) || 0,
       pending_official_work_minutes: Number(s.pending_official_work_minutes ?? s.office_visit_duration ?? 0) || 0,
       approved_official_work_minutes: Number(s.approved_official_work_minutes ?? 0) || 0,
@@ -511,7 +527,44 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       day_type: s.day_type,
       has_approved_leave: Boolean(s.has_approved_leave),
       is_inside_geofence: s.is_inside_geofence ?? true,
+      persisted_attendance: s.persisted_attendance ?? true,
     } as AttendanceSession;
+  };
+
+  const normalizeLeave = (l: any, staffList: Employee[] = []): LeaveRequest => {
+    const empId = l.emp_id || l.employee_id || '';
+    const emp = staffList.find((e) => e.id === empId);
+    const startDate = l.leave_start_from || l.start_date || '';
+    const endDate = l.leave_end_on || l.end_date || startDate;
+    const rawStatus = String(l.leave_status || l.status || 'pending').toLowerCase() as any;
+    const totalDays = Number(l.no_of_leave ?? l.total_days ?? 1) || 1;
+    const reasonText = l.leave_reason ?? l.reason ?? '';
+    const reviewReason = l.review_reason ?? l.admin_remarks ?? null;
+    return {
+      ...l,
+      id: l.id || l.leave_id || '',
+      emp_id: empId,
+      employee_id: empId,
+      emp_name: l.emp_name || emp?.full_name || '',
+      employee_code: l.employee_code || emp?.employee_code || '',
+      office_id: l.office_id || emp?.office_id || '',
+      leave_type: l.leave_type || 'CL',
+      leave_applied_date: l.leave_applied_date || l.created_at || new Date().toISOString(),
+      leave_start_from: startDate,
+      leave_end_on: endDate,
+      start_date: startDate,
+      end_date: endDate,
+      no_of_leave: totalDays,
+      total_days: totalDays,
+      leave_reason: reasonText,
+      reason: reasonText,
+      leave_status: rawStatus,
+      status: rawStatus,
+      review_reason: reviewReason,
+      admin_remarks: reviewReason,
+      reviewed_at: l.reviewed_at ?? null,
+      created_at: l.leave_applied_date || l.created_at || new Date().toISOString(),
+    };
   };
 
   const normalizeOfficialDuty = (d: any, staffList: Employee[] = []): OfficialDutyRequest => {
@@ -618,9 +671,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       setEmployees(staffOnly);
 
-      // 4. Fetch live attendance sessions (with GET /attendance/calendar today fallback)
-      const sessRes = await attendanceApi.getAllSessions({ office_id: selectedOfficeId });
-      let newSessions = extractArray<any>(sessRes.data).map((s) => normalizeSession(s, staffOnly));
+      // 4. Fetch today's live attendance sessions (with GET /attendance/calendar today fallback)
+      const todayIso = new Date().toLocaleDateString('en-CA');
+      const sessRes = await attendanceApi.getAllSessions({
+        office_id: selectedOfficeId,
+        date: todayIso,
+      });
+      let newSessions = extractArray<any>(sessRes.data)
+        .map((s) => normalizeSession(s, staffOnly))
+        .filter((s) => !s.attendance_date || s.attendance_date.slice(0, 10) === todayIso);
       if ((sessRes.error || newSessions.length === 0) && staffOnly.length > 0) {
         const todayIso = new Date().toLocaleDateString('en-CA');
         const targetStaff =
@@ -634,7 +693,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const results = await Promise.all(
             batch.map((emp) =>
               attendanceApi
-                .getCalendar({ emp_id: emp.id, from: todayIso, to: todayIso })
+                .getCalendar(emp.id, todayIso, todayIso)
                 .then((r) => ({ emp, r }))
                 .catch(() => null)
             )
@@ -661,9 +720,73 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       setSessions(newSessions);
 
+      // 6b. Fetch Field Work / Office Visit queue
+      const fwRes = await attendanceApi.getFieldWorkQueue({
+        office_id: selectedOfficeId,
+        status: 'all',
+      });
+      if (!fwRes.error && fwRes.data) {
+        const fwRows = extractArray<any>(fwRes.data).map((d) => ({
+          ...normalizeOfficialDuty(d, staffOnly),
+          id: d.attendance_id || d.id || '',
+          session_id: d.attendance_id || d.session_id || d.id,
+          approval_status: (d.office_visit_review_status || d.approval_status || 'pending') as any,
+          duration_minutes: Number(d.office_visit_duration ?? d.duration_minutes ?? 0),
+          start_time: d.office_visit_start_at || d.start_time || d.check_in_at || '',
+          end_time: d.office_visit_end_at || d.end_time || null,
+          reason:
+            d.reason ||
+            [d.office_visit_start_reason, d.office_visit_end_reason]
+              .filter(Boolean)
+              .join(' — ') ||
+            'Field Work / Office Visit',
+          admin_remarks: d.office_visit_rejection_reason || d.admin_remarks || null,
+        }));
+        setOfficialDutyRequests(fwRows);
+      } else {
+        // Fallback: derive from today's attendance sessions
+        const derivedFieldVisits: OfficialDutyRequest[] = newSessions
+          .filter((s: any) =>
+            Boolean(
+              s.office_visit_start_at ||
+                s.office_visit_end_at ||
+                Number(s.office_visit_duration ?? 0) > 0 ||
+                Number(s.approved_official_work_minutes ?? 0) > 0 ||
+                Number(s.pending_official_work_minutes ?? 0) > 0
+            )
+          )
+          .map((s: any) => ({
+            id: s.id,
+            session_id: s.id,
+            employee_id: s.employee_id,
+            office_id: s.office_id,
+            attendance_date: s.attendance_date,
+            reason:
+              [s.office_visit_start_reason, s.office_visit_end_reason]
+                .filter(Boolean)
+                .join(' — ') || 'Field Work / Office Visit',
+            destination: 'Field Visit',
+            start_time: s.office_visit_start_at || s.check_in_time || s.created_at || '',
+            end_time: s.office_visit_end_at || null,
+            duration_minutes: Number(
+              s.office_visit_duration ??
+                s.approved_official_work_minutes ??
+                s.pending_official_work_minutes ??
+                0
+            ),
+            approval_status: (s.office_visit_review_status ||
+              (Number(s.approved_official_work_minutes ?? 0) > 0 ? 'approved' : 'pending')) as any,
+            admin_remarks: s.office_visit_rejection_reason || s.admin_remarks || null,
+            evidence_latitude: s.office_visit_start_lat ?? s.check_in_latitude ?? null,
+            evidence_longitude: s.office_visit_start_long ?? s.check_in_longitude ?? null,
+            created_at: s.created_at || new Date().toISOString(),
+          }));
+        setOfficialDutyRequests(derivedFieldVisits);
+      }
+
       // 5. Fetch leave requests
       const leaveRes = await leavesApi.getAll({ office_id: selectedOfficeId });
-      const newLeaves = extractArray<LeaveRequest>(leaveRes.data);
+      const newLeaves = extractArray<any>(leaveRes.data).map((l) => normalizeLeave(l, staffOnly));
       setLeaveRequests(newLeaves);
 
       // 6. Fetch holidays
@@ -671,52 +794,39 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const newHolidays = extractArray<any>(holRes.data).map(normalizeHoliday);
       setHolidays(newHolidays);
 
-      // 7. Fetch official duties
-      const dutyRes = await officialDutiesApi.getAll({ office_id: selectedOfficeId });
-      if (dutyRes.data) {
-        setOfficialDutyRequests(
-          extractArray<any>(dutyRes.data).map((d) => normalizeOfficialDuty(d, staffOnly))
-        );
-      }
-
-      // 8. Fetch corrections
-      const corrRes = await correctionsApi.getAll({ office_id: selectedOfficeId });
-      if (corrRes.data) {
-        setCorrections(extractArray<AttendanceCorrection>(corrRes.data));
-      }
-
-      // 9. Fetch announcements (Admin & Super Admin)
+      // 7. Fetch announcements (Admin & Super Admin)
       const annRes = await announcementsApi.getAll({ office_id: selectedOfficeId });
       if (annRes.data) {
-        setAnnouncements(
-          extractArray<any>(annRes.data).map((a) => ({
+        const cleanPdf = (v: any): string | null => {
+          if (typeof v !== 'string') return null;
+          const t = v.trim();
+          return t && t.toLowerCase() !== 'null' && t.toLowerCase() !== 'undefined' ? t : null;
+        };
+        const normalizeAnnouncement = (a: any): Announcement => {
+          const textVal = a.content ?? a.announcement_text ?? a.text ?? a.description ?? null;
+          const pdfVal =
+            cleanPdf(a.pdf_url) ??
+            cleanPdf(a.announcement_PDF) ??
+            cleanPdf(a.announcement_pdf) ??
+            cleanPdf(a.pdf_base64);
+          const hasText = Boolean(textVal && String(textVal).trim());
+          const hasPdf = Boolean(pdfVal);
+          return {
             ...a,
             id: a.id || a.announcement_id || '',
-            title: a.title || a.announcement_title || '',
-            announcement_title: a.announcement_title || a.title || '',
-            content: a.content ?? a.announcement_text ?? a.text ?? a.description ?? null,
-            announcement_text: a.announcement_text ?? a.content ?? a.text ?? null,
-            pdf_base64: a.pdf_base64 ?? a.announcement_PDF ?? a.announcement_pdf ?? a.pdf_url ?? null,
-            announcement_PDF: a.announcement_PDF ?? a.announcement_pdf ?? a.pdf_url ?? a.pdf_base64 ?? null,
-            pdf_url: a.pdf_url ?? a.announcement_PDF ?? a.announcement_pdf ?? null,
-            type:
-              (a.content ?? a.announcement_text) && (a.announcement_PDF ?? a.pdf_base64 ?? a.pdf_url)
-                ? 'both'
-                : (a.announcement_PDF ?? a.pdf_base64 ?? a.pdf_url)
-                  ? 'pdf'
-                  : 'text',
+            title: a.title ?? a.announcement_title ?? '',
+            announcement_title: a.announcement_title ?? a.title ?? '',
+            content: hasText ? String(textVal) : null,
+            announcement_text: hasText ? String(textVal) : null,
+            pdf_url: pdfVal,
+            announcement_PDF: pdfVal,
+            pdf_base64: pdfVal,
+            type: hasText && hasPdf ? 'both' : hasPdf ? 'pdf' : 'text',
             office_id: a.office_id ?? null,
             created_at: a.created_at || new Date().toISOString(),
-          }))
-        );
-      }
-
-      // 10. If Super Admin, fetch system audit logs
-      if (isSuperAdmin) {
-        const auditRes = await auditLogsApi.getAll();
-        if (auditRes.data) {
-          setAuditLogs(extractArray<AuditLog>(auditRes.data));
-        }
+          };
+        };
+        setAnnouncements(extractArray<any>(annRes.data).map(normalizeAnnouncement));
       }
 
       setLastUpdated(new Date());
@@ -731,7 +841,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       office_id: selectedOfficeId,
       date: dateIso,
     });
-    let list = extractArray<any>(sessRes.data).map((s) => normalizeSession(s, employees));
+    let list = extractArray<any>(sessRes.data)
+      .map((s) => normalizeSession(s, employees))
+      .filter((s) => !s.attendance_date || s.attendance_date.slice(0, 10) === dateIso);
     if ((sessRes.error || list.length === 0) && employees.length > 0) {
       const targetStaff =
         selectedOfficeId === 'all'
@@ -744,7 +856,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const results = await Promise.all(
           batch.map((emp) =>
             attendanceApi
-              .getCalendar({ emp_id: emp.id, from: dateIso, to: dateIso })
+              .getCalendar(emp.id, dateIso, dateIso)
               .then((r) => ({ emp, r }))
               .catch(() => null)
           )
@@ -970,6 +1082,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       emp_photo_url: empData.emp_photo_url?.trim() || null,
       password: empData.password?.trim() || undefined,
       role: 'employee',
+      ...(Array.isArray(empData.leave_entitlements) && empData.leave_entitlements.length > 0
+        ? { leave_entitlements: empData.leave_entitlements }
+        : {}),
     };
 
     let requestBody: any = jsonPayload;
@@ -977,7 +1092,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const fd = new FormData();
       Object.entries(jsonPayload).forEach(([key, val]) => {
         if (val !== undefined && val !== null && val !== '') {
-          fd.append(key, String(val));
+          fd.append(key, Array.isArray(val) ? JSON.stringify(val) : String(val));
         }
       });
       fd.append('photo', empData.photoFile, empData.photoFile.name);
@@ -1324,24 +1439,87 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const addAnnouncement = async (
-    announcementData: Omit<Announcement, 'id' | 'created_at'>
+    announcementData: Omit<Announcement, 'id' | 'created_at'> & { pdfFile?: File | null }
   ): Promise<boolean> => {
     const titleVal = (announcementData.announcement_title || announcementData.title || '').trim();
     const textVal = announcementData.announcement_text ?? announcementData.content ?? null;
-    const pdfVal =
+    const rawPdfVal =
       announcementData.announcement_PDF ??
       announcementData.pdf_url ??
       announcementData.pdf_base64 ??
       null;
+    const pdfValStr = rawPdfVal ? String(rawPdfVal).trim() : '';
+    const cleanPdfVal =
+      pdfValStr &&
+      pdfValStr.toLowerCase() !== 'null' &&
+      pdfValStr.toLowerCase() !== 'undefined'
+        ? pdfValStr
+        : null;
+    const targetType =
+      announcementData.target_type ||
+      (Array.isArray(announcementData.emp_ids) && announcementData.emp_ids.length > 0
+        ? 'employee'
+        : 'office');
+    const empIds = Array.isArray(announcementData.emp_ids)
+      ? announcementData.emp_ids.filter(Boolean)
+      : announcementData.emp_id
+        ? [announcementData.emp_id]
+        : [];
+    const targetScope =
+      announcementData.target_scope ||
+      (targetType === 'employee' ? 'employees' : targetType === 'all' ? 'all_employees' : 'office');
+    const firstTargetEmp = empIds.length > 0 ? employees.find((e) => e.id === empIds[0]) : undefined;
+    const rawOfficeId = announcementData.office_id;
+    const validOfficeId =
+      rawOfficeId && rawOfficeId !== 'all'
+        ? rawOfficeId
+        : firstTargetEmp?.office_id || offices[0]?.id || '';
 
-    const payload: Record<string, any> = {
-      announcement_title: titleVal,
-      announcement_text: textVal ? String(textVal).trim() : null,
-      announcement_PDF: pdfVal ? String(pdfVal).trim() : null,
-      office_id: announcementData.office_id || null,
-    };
+    if (!validOfficeId) {
+      appAlert('Please select a valid target office.');
+      return false;
+    }
+    if (targetType === 'employee' && empIds.length === 0) {
+      appAlert('Please select at least one target employee.');
+      return false;
+    }
 
-    const res = await announcementsApi.create(payload);
+    let requestBody: any;
+    if (announcementData.pdfFile) {
+      const fd = new FormData();
+      fd.append('title', titleVal);
+      fd.append('announcement_title', titleVal);
+      if (textVal && String(textVal).trim()) {
+        fd.append('text', String(textVal).trim());
+        fd.append('announcement_text', String(textVal).trim());
+      }
+      fd.append('office_id', validOfficeId);
+      fd.append('target_scope', targetScope);
+      fd.append('target_type', targetType);
+      if (targetType === 'employee') {
+        fd.append('target_emp_ids', JSON.stringify(empIds));
+        fd.append('emp_ids', JSON.stringify(empIds));
+        if (empIds[0]) fd.append('emp_id', empIds[0]);
+      }
+      fd.append('pdf', announcementData.pdfFile, announcementData.pdfFile.name);
+      requestBody = fd;
+    } else {
+      requestBody = {
+        title: titleVal,
+        announcement_title: titleVal,
+        text: textVal ? String(textVal).trim() : null,
+        announcement_text: textVal ? String(textVal).trim() : null,
+        ...(cleanPdfVal ? { announcement_PDF: cleanPdfVal } : {}),
+        office_id: validOfficeId,
+        target_scope: targetScope,
+        target_type: targetType,
+        ...(targetType === 'employee'
+          ? { target_emp_ids: empIds, emp_ids: empIds, emp_id: empIds[0] || null }
+          : {}),
+      };
+    }
+
+    const res = await announcementsApi.create(requestBody);
     if (res.error) {
       appAlert(`Failed to publish announcement: ${res.error}`);
       return false;
@@ -1352,34 +1530,79 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const updateAnnouncement = async (
     id: string,
-    announcementData: Partial<Announcement>
+    announcementData: Partial<Announcement> & { pdfFile?: File | null }
   ): Promise<boolean> => {
-    const payload: Record<string, any> = {};
-    const titleVal = announcementData.announcement_title ?? announcementData.title;
-    if (titleVal !== undefined) payload.announcement_title = String(titleVal).trim();
+    const targetType = announcementData.target_type;
+    const empIds = Array.isArray(announcementData.emp_ids)
+      ? announcementData.emp_ids.filter(Boolean)
+      : announcementData.emp_id
+        ? [announcementData.emp_id]
+        : [];
 
-    if (announcementData.announcement_text !== undefined || announcementData.content !== undefined) {
+    let requestBody: any;
+    if (announcementData.pdfFile) {
+      const fd = new FormData();
+      const titleVal = announcementData.announcement_title ?? announcementData.title;
+      if (titleVal !== undefined) {
+        fd.append('title', String(titleVal).trim());
+        fd.append('announcement_title', String(titleVal).trim());
+      }
       const textVal = announcementData.announcement_text ?? announcementData.content;
-      payload.announcement_text = textVal ? String(textVal).trim() : null;
+      if (textVal !== undefined && textVal !== null && String(textVal).trim()) {
+        fd.append('message', String(textVal).trim());
+        fd.append('announcement_text', String(textVal).trim());
+      }
+      if (targetType) fd.append('target_type', targetType);
+      if (targetType === 'office' && announcementData.office_id) {
+        fd.append('office_id', announcementData.office_id);
+      } else if (targetType === 'employee' && empIds.length > 0) {
+        fd.append('emp_ids', JSON.stringify(empIds));
+        fd.append('emp_id', empIds[0]);
+      } else if (!targetType && announcementData.office_id) {
+        fd.append('office_id', announcementData.office_id);
+      }
+      fd.append('pdf', announcementData.pdfFile, announcementData.pdfFile.name);
+      requestBody = fd;
+    } else {
+      const payload: Record<string, any> = {};
+      const titleVal = announcementData.announcement_title ?? announcementData.title;
+      if (titleVal !== undefined) {
+        payload.title = String(titleVal).trim();
+        payload.announcement_title = String(titleVal).trim();
+      }
+
+      if (announcementData.announcement_text !== undefined || announcementData.content !== undefined) {
+        const textVal = announcementData.announcement_text ?? announcementData.content;
+        payload.message = textVal ? String(textVal).trim() : null;
+        payload.announcement_text = textVal ? String(textVal).trim() : null;
+      }
+
+      if (
+        announcementData.announcement_PDF !== undefined ||
+        announcementData.pdf_url !== undefined ||
+        announcementData.pdf_base64 !== undefined
+      ) {
+        const pdfVal =
+          announcementData.announcement_PDF ??
+          announcementData.pdf_url ??
+          announcementData.pdf_base64;
+        payload.announcement_PDF = pdfVal ? String(pdfVal).trim() : null;
+      }
+
+      if (targetType !== undefined) {
+        payload.target_type = targetType;
+        payload.office_id = targetType === 'office' ? announcementData.office_id || null : null;
+        if (targetType === 'employee') {
+          payload.emp_ids = empIds;
+          payload.emp_id = empIds[0] || null;
+        }
+      } else if (announcementData.office_id !== undefined) {
+        payload.office_id = announcementData.office_id;
+      }
+      requestBody = payload;
     }
 
-    if (
-      announcementData.announcement_PDF !== undefined ||
-      announcementData.pdf_url !== undefined ||
-      announcementData.pdf_base64 !== undefined
-    ) {
-      const pdfVal =
-        announcementData.announcement_PDF ??
-        announcementData.pdf_url ??
-        announcementData.pdf_base64;
-      payload.announcement_PDF = pdfVal ? String(pdfVal).trim() : null;
-    }
-
-    if (announcementData.office_id !== undefined) {
-      payload.office_id = announcementData.office_id;
-    }
-
-    const res = await announcementsApi.update(id, payload);
+    const res = await announcementsApi.update(id, requestBody);
     if (res.error) {
       appAlert(`Failed to update announcement: ${res.error}`);
       return false;
@@ -1462,8 +1685,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return true;
   };
 
-  const approveLeave = async (leaveId: string, remarks?: string): Promise<boolean> => {
-    const res = await leavesApi.approve(leaveId, remarks);
+  const approveLeave = async (leaveId: string): Promise<boolean> => {
+    const res = await leavesApi.review(leaveId, 'approved');
     if (res.error) {
       appAlert(`Failed to approve leave: ${res.error}`);
       return false;
@@ -1477,7 +1700,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       appAlert('Rejection reason is mandatory.');
       return false;
     }
-    const res = await leavesApi.reject(leaveId, rejectionReason);
+    const res = await leavesApi.review(leaveId, 'rejected', rejectionReason.trim());
     if (res.error) {
       appAlert(`Failed to reject leave: ${res.error}`);
       return false;
@@ -1486,10 +1709,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return true;
   };
 
-  const approveOfficialDuty = async (dutyId: string, remarks?: string): Promise<boolean> => {
-    const res = await officialDutiesApi.approve(dutyId, remarks);
+  const cancelLeave = async (leaveId: string, reason?: string): Promise<boolean> => {
+    const res = await leavesApi.cancel(leaveId, reason?.trim() || undefined);
     if (res.error) {
-      appAlert(`Failed to approve official duty: ${res.error}`);
+      appAlert(`Failed to cancel leave: ${res.error}`);
+      return false;
+    }
+    await refreshData();
+    return true;
+  };
+
+  const approveOfficialDuty = async (dutyId: string, _remarks?: string): Promise<boolean> => {
+    const res = await attendanceApi.reviewFieldWork(dutyId, 'approved');
+    if (res.error) {
+      appAlert(`Failed to verify field work: ${res.error}`);
       return false;
     }
     await refreshData();
@@ -1501,41 +1734,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       appAlert('Rejection reason is mandatory.');
       return false;
     }
-    const res = await officialDutiesApi.reject(dutyId, rejectionReason);
+    const res = await attendanceApi.reviewFieldWork(dutyId, 'rejected', rejectionReason.trim());
     if (res.error) {
-      appAlert(`Failed to reject official duty: ${res.error}`);
+      appAlert(`Failed to reject field work: ${res.error}`);
       return false;
     }
     await refreshData();
     return true;
   };
 
-  const approveCorrection = async (corrId: string, remarks?: string): Promise<boolean> => {
-    const res = await correctionsApi.approve(corrId, remarks);
-    if (res.error) {
-      appAlert(`Failed to approve correction: ${res.error}`);
-      return false;
-    }
-    await refreshData();
-    return true;
+  const approveCorrection = async (_corrId: string, _remarks?: string): Promise<boolean> => {
+    appAlert('Correction approval endpoint is not enabled on this backend.');
+    return false;
   };
 
-  const rejectCorrection = async (corrId: string, rejectionReason: string): Promise<boolean> => {
-    if (!rejectionReason.trim()) {
-      appAlert('Rejection reason is mandatory.');
-      return false;
-    }
-    const res = await correctionsApi.reject(corrId, rejectionReason);
-    if (res.error) {
-      appAlert(`Failed to reject correction: ${res.error}`);
-      return false;
-    }
-    await refreshData();
-    return true;
+  const rejectCorrection = async (_corrId: string, _rejectionReason: string): Promise<boolean> => {
+    appAlert('Correction approval endpoint is not enabled on this backend.');
+    return false;
   };
 
   const overrideAttendanceSession = async (
-    sessionId: string | null,
+    _sessionId: string | null,
     overrides: {
       employee_id?: string;
       office_id?: string;
@@ -1553,9 +1772,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       admin_remarks: string;
     }
   ): Promise<boolean> => {
-    const res = sessionId
-      ? await attendanceApi.overrideSession(sessionId, overrides)
-      : await attendanceApi.upsertOverride(overrides);
+    const res = await attendanceApi.upsertOverride(overrides);
     if (res.error) {
       appAlert(`Failed to override attendance record: ${res.error}`);
       return false;
@@ -1661,6 +1878,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateOfficeCalibration,
         approveLeave,
         rejectLeave,
+        cancelLeave,
         approveOfficialDuty,
         rejectOfficialDuty,
         approveCorrection,
