@@ -182,6 +182,7 @@ export interface LeaveRequest {
   leave_applied_date?: string;
   leave_start_from?: string;
   leave_end_on?: string;
+  leave_dates?: string[] | null;
   no_of_leave?: number;
   leave_reason?: string;
   leave_status?: LeaveStatus;

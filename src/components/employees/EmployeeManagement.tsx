@@ -30,6 +30,7 @@ import {
 import { Employee } from '../../types';
 import { compressImageToWebP } from '../../utils/imageCompression';
 import { EmployeeAttendanceCalendarModal } from './EmployeeAttendanceCalendarModal';
+import { RegistrationOtpModal, PendingOtpModalState } from '../auth/RegistrationOtpModal';
 import {
   LeaveEntitlementsEditor,
   DraftEntitlement,
@@ -56,6 +57,7 @@ export const EmployeeManagement: React.FC = () => {
   const [viewingEmployee, setViewingEmployee] = useState<Employee | null>(null);
   const [isViewModalEditing, setIsViewModalEditing] = useState(false);
   const [calendarEmployee, setCalendarEmployee] = useState<Employee | null>(null);
+  const [pendingOtp, setPendingOtp] = useState<PendingOtpModalState | null>(null);
   const [draftEntitlements, setDraftEntitlements] = useState<DraftEntitlement[]>(
     getDefaultDraftEntitlements
   );
@@ -421,12 +423,14 @@ export const EmployeeManagement: React.FC = () => {
         setIsViewModalEditing(false);
       }
     } else {
-      const ok = await addEmployee({
+      const createdEmail = formData.email.trim().toLowerCase();
+      const createdName = formData.full_name.trim();
+      const res = await addEmployee({
         employee_code: trimmedCode,
-        full_name: formData.full_name.trim(),
+        full_name: createdName,
         emp_desig: formData.designation.trim(),
         designation: formData.designation.trim(),
-        email: formData.email.trim().toLowerCase(),
+        email: createdEmail,
         mobile_number: formData.emp_phone.trim(),
         emp_phone: formData.emp_phone.trim() || undefined,
         office_id: formData.office_id,
@@ -446,9 +450,19 @@ export const EmployeeManagement: React.FC = () => {
         leave_entitlements: serializeDraftEntitlements(draftEntitlements),
       } as any);
       setIsSaving(false);
-      if (ok) {
+      if (res.success) {
         clearPhoto();
         setIsAddModalOpen(false);
+        if (res.otpRequired && !res.emailVerified) {
+          setPendingOtp({
+            email: res.email || createdEmail,
+            fullName: createdName,
+            roleLabel: 'Employee',
+            otpSent: res.otpSent,
+            otpExpiresAt: res.otpExpiresAt,
+            otpError: res.otpError,
+          });
+        }
       }
     }
   };
@@ -1476,6 +1490,13 @@ export const EmployeeManagement: React.FC = () => {
         <EmployeeAttendanceCalendarModal
           employee={calendarEmployee}
           onClose={() => setCalendarEmployee(null)}
+        />
+      )}
+
+      {pendingOtp && (
+        <RegistrationOtpModal
+          pending={pendingOtp}
+          onClose={() => setPendingOtp(null)}
         />
       )}
     </div>

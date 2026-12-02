@@ -23,7 +23,6 @@ export const LeaveApprovalDesk: React.FC = () => {
     selectedOfficeId,
     approveLeave,
     rejectLeave,
-    cancelLeave,
   } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -31,8 +30,6 @@ export const LeaveApprovalDesk: React.FC = () => {
   const [rejectingLeave, setRejectingLeave] = useState<LeaveRequest | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [rejectionError, setRejectionError] = useState<string | null>(null);
-  const [cancellingLeave, setCancellingLeave] = useState<LeaveRequest | null>(null);
-  const [cancelReason, setCancelReason] = useState('');
 
   const displayLeaves = useMemo(() => {
     return filteredLeaveRequests.filter((leave) => {
@@ -50,8 +47,8 @@ export const LeaveApprovalDesk: React.FC = () => {
       if (statusFilter === 'all') return true;
       return leave.status === statusFilter;
     }).sort((a, b) => {
-      const tA = new Date(a.leave_applied_date || a.created_at || a.start_date || 0).getTime();
-      const tB = new Date(b.leave_applied_date || b.created_at || b.start_date || 0).getTime();
+      const tA = new Date(a.created_at || a.leave_applied_date || 0).getTime();
+      const tB = new Date(b.created_at || b.leave_applied_date || 0).getTime();
       return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
     });
   }, [filteredLeaveRequests, employees, searchTerm, statusFilter]);
@@ -71,18 +68,6 @@ export const LeaveApprovalDesk: React.FC = () => {
 
   const handleApprove = (leaveId: string) => {
     approveLeave(leaveId);
-  };
-
-  const openCancelModal = (leave: LeaveRequest) => {
-    setCancellingLeave(leave);
-    setCancelReason('');
-  };
-
-  const handleConfirmCancel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!cancellingLeave) return;
-    await cancelLeave(cancellingLeave.id, cancelReason.trim() || undefined);
-    setCancellingLeave(null);
   };
 
   const openRejectModal = (leave: LeaveRequest) => {
@@ -221,8 +206,6 @@ export const LeaveApprovalDesk: React.FC = () => {
                   const isApproved = leave.status === 'approved';
                   const isRejected = leave.status === 'rejected';
                   const isCancelled = leave.status === 'cancelled';
-                  const todayIso = new Date().toLocaleDateString('en-CA');
-                  const canCancelApproved = isApproved && leave.start_date >= todayIso;
 
                   return (
                     <tr key={leave.id} className="hover:bg-slate-50/80 transition">
@@ -264,31 +247,62 @@ export const LeaveApprovalDesk: React.FC = () => {
 
                       {/* Date Range & Total Days */}
                       <td className="py-3.5 px-4">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1 font-mono font-medium text-slate-800">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                            <span>
-                              {leave.start_date === leave.end_date
-                                ? leave.start_date
-                                : `${leave.start_date} to ${leave.end_date}`}
-                            </span>
-                          </div>
-                          <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200 inline-block">
-                            {leave.total_days} {leave.total_days === 1 ? 'day' : 'days'} duration
-                          </span>
-                        </div>
+                        {(() => {
+                          const daysCount = Number(leave.no_of_leave ?? leave.total_days ?? 1);
+                          const hasDatesList =
+                            Array.isArray(leave.leave_dates) && leave.leave_dates.length > 0;
+                          return (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1 font-mono font-medium text-slate-800">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                                <span>
+                                  {leave.start_date === leave.end_date
+                                    ? leave.start_date
+                                    : `${leave.start_date} to ${leave.end_date}`}
+                                </span>
+                              </div>
+                              {hasDatesList && (
+                                <div className="flex flex-wrap gap-1">
+                                  {leave.leave_dates!.map((dt) => (
+                                    <span
+                                      key={dt}
+                                      className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]"
+                                    >
+                                      {dt}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200 inline-block">
+                                {daysCount} {daysCount === 1 ? 'day' : 'days'} duration
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Reason */}
                       <td className="py-3.5 px-4 max-w-xs">
-                        <p className="text-slate-700 line-clamp-2 text-xs italic">
-                          "{leave.reason}"
+                        <p className="text-slate-700 text-xs italic whitespace-pre-wrap break-words">
+                          &quot;{leave.leave_reason || leave.reason}&quot;
                         </p>
                       </td>
 
                       {/* Applied At */}
-                      <td className="py-3.5 px-4 font-mono text-[11px] text-slate-500">
-                        {new Date(leave.created_at).toLocaleDateString()} {new Date(leave.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      <td className="py-3.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {(() => {
+                          const rawApplied = leave.created_at || leave.leave_applied_date;
+                          if (!rawApplied) return '—';
+                          if (/^\d{4}-\d{2}-\d{2}$/.test(rawApplied)) {
+                            return rawApplied;
+                          }
+                          const d = new Date(rawApplied);
+                          if (isNaN(d.getTime())) return rawApplied;
+                          return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`;
+                        })()}
                       </td>
 
                       {/* Status / Remarks */}
@@ -361,23 +375,7 @@ export const LeaveApprovalDesk: React.FC = () => {
                               <XCircle className="w-3.5 h-3.5" />
                               <span>Reject</span>
                             </button>
-
-                            <button
-                              onClick={() => openCancelModal(leave)}
-                              className="px-2 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer"
-                              title="Cancel Leave"
-                            >
-                              Cancel
-                            </button>
                           </div>
-                        ) : canCancelApproved ? (
-                          <button
-                            onClick={() => openCancelModal(leave)}
-                            className="px-2.5 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer"
-                            title="Cancel upcoming approved leave"
-                          >
-                            Cancel
-                          </button>
                         ) : (
                           <span className="text-[11px] text-slate-400">Decided</span>
                         )}
@@ -458,62 +456,6 @@ export const LeaveApprovalDesk: React.FC = () => {
                   className="px-4 py-2 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm"
                 >
                   Confirm Rejection
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {/* Cancel Leave Modal */}
-      {cancellingLeave && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-fade-in">
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
-              <h3 className="font-bold text-sm sm:text-base">Cancel Leave Application</h3>
-              <button
-                onClick={() => setCancellingLeave(null)}
-                className="text-slate-300 hover:text-white p-1 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleConfirmCancel} className="p-6 space-y-4 text-xs">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-800">
-                <p className="font-bold mb-1">
-                  {cancellingLeave.emp_name ||
-                    employees.find((e) => e.id === cancellingLeave.employee_id)?.full_name ||
-                    'Employee'}
-                </p>
-                <p className="text-[11px]">
-                  {getLeaveTypeLabel(cancellingLeave.leave_type)} &bull; {cancellingLeave.total_days} days (
-                  {cancellingLeave.start_date} to {cancellingLeave.end_date})
-                </p>
-              </div>
-              <div>
-                <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
-                  Cancellation Reason (Optional)
-                </label>
-                <textarea
-                  rows={3}
-                  value={cancelReason}
-                  onChange={(e) => setCancelReason(e.target.value)}
-                  placeholder="Optional reason for cancelling leave..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"
-                />
-              </div>
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCancellingLeave(null)}
-                  className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
-                >
-                  Keep Leave
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm cursor-pointer"
-                >
-                  Confirm Cancel
                 </button>
               </div>
             </form>

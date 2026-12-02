@@ -106,7 +106,7 @@ export async function apiRequest<T = any>(
 
     if (!res.ok) {
       const errMsg = data?.message || data?.error || `HTTP ${res.status}: ${res.statusText}`;
-      return { data: null, error: errMsg, status };
+      return { data, error: errMsg, status };
     }
 
     return { data, error: null, status };
@@ -141,6 +141,46 @@ export const authApi = {
     apiRequest('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   getMe: () => apiRequest('/auth/me', { method: 'GET' }),
   logout: () => apiRequest('/auth/logout', { method: 'POST' }),
+  sendRegisterOtp: (payload: {
+    email: string;
+    emp_name?: string;
+    role?: 'admin' | 'employee';
+  }) =>
+    apiRequest('/auth/register/send-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  resendRegisterOtp: (email: string) =>
+    apiRequest('/auth/register/resend-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  verifyRegisterOtp: (email: string, otp: string) =>
+    apiRequest('/auth/register/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp }),
+    }),
+  forgotPasswordSendOtp: (email: string) =>
+    apiRequest('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  forgotPasswordVerifyOtp: (email: string, otp: string) =>
+    apiRequest('/auth/forgot-password/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp }),
+    }),
+  resetPassword: (payload: {
+    email: string;
+    new_password: string;
+    reset_token?: string;
+    otp?: string;
+  }) =>
+    apiRequest('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMailerStatus: () => apiRequest('/auth/mailer/status', { method: 'GET' }),
 };
 
 export const officesApi = {

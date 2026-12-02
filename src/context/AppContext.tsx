@@ -28,6 +28,16 @@ import {
   setSuppressGlobalLoader,
 } from '../services/apiClient';
 
+export interface CreateAccountResult {
+  success: boolean;
+  otpRequired?: boolean;
+  emailVerified?: boolean;
+  otpSent?: boolean;
+  otpExpiresAt?: string | null;
+  otpError?: string | null;
+  email?: string;
+}
+
 interface AppContextType {
   currentUser: AdminUser | null;
   currentRole: UserRole;
@@ -53,14 +63,14 @@ interface AppContextType {
     email: string,
     password?: string,
     role?: 'admin' | 'super_admin'
-  ) => Promise<{ success: boolean; error?: string }>;
+  ) => Promise<{ success: boolean; error?: string; requiresOtp?: boolean; email?: string }>;
   logout: () => void;
 
   // Actions connecting to real backend REST APIs
   addEmployee: (
     emp: Omit<Employee, 'id' | 'created_at'> &
       Record<string, any> & { photoFile?: File | null; password?: string }
-  ) => Promise<boolean>;
+  ) => Promise<CreateAccountResult>;
   updateEmployee: (
     id: string,
     emp: Partial<Employee> & Record<string, any> & { photoFile?: File | null }
@@ -82,8 +92,10 @@ interface AppContextType {
       emp_photo_url?: string | null;
       photoFile?: File | null;
       password?: string;
+      otp?: string;
+      verification_token?: string;
     }
-  ) => Promise<boolean>;
+  ) => Promise<CreateAccountResult>;
   updateAdmin: (id: string, admin: Partial<AdminUser> & { photoFile?: File | null }) => Promise<boolean>;
   toggleAdminStatus: (id: string) => Promise<boolean>;
 
@@ -552,6 +564,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       leave_applied_date: l.leave_applied_date || l.created_at || new Date().toISOString(),
       leave_start_from: startDate,
       leave_end_on: endDate,
+      leave_dates: Array.isArray(l.leave_dates) ? l.leave_dates : null,
       start_date: startDate,
       end_date: endDate,
       no_of_leave: totalDays,
@@ -563,7 +576,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       review_reason: reviewReason,
       admin_remarks: reviewReason,
       reviewed_at: l.reviewed_at ?? null,
-      created_at: l.leave_applied_date || l.created_at || new Date().toISOString(),
+      created_at: l.created_at || l.leave_applied_date || new Date().toISOString(),
     };
   };
 
@@ -967,12 +980,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     email: string,
     password?: string,
     requestedRole?: 'admin' | 'super_admin'
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{ success: boolean; error?: string; requiresOtp?: boolean; email?: string }> => {
     const trimmed = email.trim();
 
     try {
       // Authenticate directly against backend REST API
       const res = await authApi.login({ email: trimmed, password });
+
+      if (
+        res.status === 403 &&
+        (res.data?.requires_otp_verification || res.data?.code === 'EMAIL_NOT_VERIFIED')
+      ) {
+        return {
+          success: false,
+          requiresOtp: true,
+          email: res.data?.email || trimmed,
+          error:
+            res.error ||
+            'Email verification required. Please enter the OTP sent to your email.',
+        };
+      }
 
       if (res.error || !res.data) {
         return {
@@ -1047,7 +1074,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const addEmployee = async (
     empData: Omit<Employee, 'id' | 'created_at'> &
       Record<string, any> & { photoFile?: File | null; password?: string }
-  ): Promise<boolean> => {
+  ): Promise<CreateAccountResult> => {
     const empCode = (empData.employee_code || '').trim().toUpperCase();
     const phone = (empData.emp_phone || empData.mobile_number || '').trim() || null;
     const locality = empData.emp_locality?.trim() || null;
@@ -1082,6 +1109,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       emp_photo_url: empData.emp_photo_url?.trim() || null,
       password: empData.password?.trim() || undefined,
       role: 'employee',
+      ...(empData.otp ? { otp: empData.otp } : {}),
+      ...(empData.verification_token ? { verification_token: empData.verification_token } : {}),
       ...(Array.isArray(empData.leave_entitlements) && empData.leave_entitlements.length > 0
         ? { leave_entitlements: empData.leave_entitlements }
         : {}),
@@ -1103,11 +1132,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (res.error) {
       appAlert(`Failed to add employee: ${res.error}`);
-      return false;
+      return { success: false };
     }
 
     await refreshData();
-    return true;
+    return {
+      success: true,
+      otpRequired: Boolean(res.data?.otp_required),
+      emailVerified: Boolean(res.data?.email_verified),
+      otpSent: res.data?.otp_sent !== false,
+      otpExpiresAt: res.data?.otp_expires_at ?? null,
+      otpError: res.data?.otp_error ?? null,
+      email: jsonPayload.email,
+    };
   };
 
   const updateEmployee = async (
@@ -1163,8 +1200,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       emp_photo_url?: string | null;
       photoFile?: File | null;
       password?: string;
+      otp?: string;
+      verification_token?: string;
     }
-  ): Promise<boolean> => {
+  ): Promise<CreateAccountResult> => {
     const targetOfficeId =
       adminData.emp_official_id ||
       adminData.office_id ||
@@ -1207,6 +1246,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       emp_DOJ: adminData.emp_DOJ || null,
       emp_photo_url: adminData.emp_photo_url?.trim() || null,
       designation: 'Office Admin',
+      ...(adminData.otp ? { otp: adminData.otp } : {}),
+      ...(adminData.verification_token ? { verification_token: adminData.verification_token } : {}),
     };
 
     let requestBody: any = jsonPayload;
@@ -1225,11 +1266,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (res.error) {
       appAlert(`Failed to create admin: ${res.error}`);
-      return false;
+      return { success: false };
     }
 
     await refreshData();
-    return true;
+    return {
+      success: true,
+      otpRequired: Boolean(res.data?.otp_required),
+      emailVerified: Boolean(res.data?.email_verified),
+      otpSent: res.data?.otp_sent !== false,
+      otpExpiresAt: res.data?.otp_expires_at ?? null,
+      otpError: res.data?.otp_error ?? null,
+      email: jsonPayload.email,
+    };
   };
 
   const updateAdmin = async (

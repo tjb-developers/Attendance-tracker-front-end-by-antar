@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { AdminUser } from '../../types';
 import { compressImageToWebP } from '../../utils/imageCompression';
+import { RegistrationOtpModal, PendingOtpModalState } from '../auth/RegistrationOtpModal';
 
 export const AdminManagement: React.FC = () => {
   const { admins, offices, employees, selectedOfficeId, addAdmin, updateAdmin, toggleAdminStatus, isSuperAdmin } = useApp();
@@ -40,6 +41,7 @@ export const AdminManagement: React.FC = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [viewingAdmin, setViewingAdmin] = useState<AdminUser | null>(null);
   const [isViewModalEditing, setIsViewModalEditing] = useState(false);
+  const [pendingOtp, setPendingOtp] = useState<PendingOtpModalState | null>(null);
 
   const officeScopedAdmins = useMemo(() => {
     if (!selectedOfficeId || selectedOfficeId === 'all') return admins;
@@ -405,9 +407,11 @@ export const AdminManagement: React.FC = () => {
         setIsViewModalEditing(false);
       }
     } else {
-      const ok = await addAdmin({
-        full_name: formData.full_name.trim(),
-        email: formData.email.trim().toLowerCase(),
+      const createdEmail = formData.email.trim().toLowerCase();
+      const createdName = formData.full_name.trim();
+      const res = await addAdmin({
+        full_name: createdName,
+        email: createdEmail,
         role: 'admin',
         assigned_office_ids: formData.assigned_office_ids,
         office_id: formData.assigned_office_ids[0],
@@ -426,9 +430,19 @@ export const AdminManagement: React.FC = () => {
         status: 'active',
       });
       setIsSaving(false);
-      if (ok) {
+      if (res.success) {
         clearPhoto();
         setIsAddModalOpen(false);
+        if (res.otpRequired && !res.emailVerified) {
+          setPendingOtp({
+            email: res.email || createdEmail,
+            fullName: createdName,
+            roleLabel: 'Office Admin',
+            otpSent: res.otpSent,
+            otpExpiresAt: res.otpExpiresAt,
+            otpError: res.otpError,
+          });
+        }
       }
     }
   };
@@ -1729,6 +1743,13 @@ export const AdminManagement: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {pendingOtp && (
+        <RegistrationOtpModal
+          pending={pendingOtp}
+          onClose={() => setPendingOtp(null)}
+        />
       )}
     </div>
   );
