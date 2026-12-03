@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { attendanceApi } from '../../services/apiClient';
-import { appAlert } from '../common/AppDialog';
+import { appAlert, appConfirm } from '../common/AppDialog';
 import { AttendanceRoster } from '../attendance/AttendanceRoster';
 import { AttendanceDateFilter, getTodayIso } from '../attendance/AttendanceDateFilter';
 import { AttendanceSession } from '../../types';
@@ -49,6 +49,19 @@ export const LiveDashboard: React.FC<LiveDashboardProps> = ({ onNavigate }) => {
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
   const handleRunAbsentSweep = async () => {
+    const selectedOfficeName =
+      selectedOfficeId === 'all'
+        ? 'all offices'
+        : offices.find((o) => o.id === selectedOfficeId)?.office_name || 'the selected office';
+    const confirmed = await appConfirm({
+      title: 'Confirm Absent Sweep',
+      message: `Are you sure you want to mark all unchecked-in staff for ${selectedOfficeName} on ${selectedDate} as Absent? Employees on approved leave, official holidays, or weekly off will not be marked absent.`,
+      confirmLabel: 'Mark Absent',
+      cancelLabel: 'Cancel',
+      variant: 'warning',
+    });
+    if (!confirmed) return;
+
     setRunningAbsentSweep(true);
     try {
       const res = await attendanceApi.markAbsent({
