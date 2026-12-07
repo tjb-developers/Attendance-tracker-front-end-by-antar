@@ -29,6 +29,7 @@ type OverrideStatus =
 export const GlobalOverrides: React.FC = () => {
   const {
     sessions,
+    fetchSessionsByDate,
     employees,
     leaveRequests,
     offices,
@@ -39,12 +40,26 @@ export const GlobalOverrides: React.FC = () => {
 
   const todayIso = new Date().toLocaleDateString('en-CA');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [dateSessions, setDateSessions] = useState<AttendanceSession[]>([]);
   const [officeFilter, setOfficeFilter] = useState<string>(
     selectedOfficeId && selectedOfficeId !== 'all' ? selectedOfficeId : 'all'
   );
   const [statusFilter, setStatusFilter] = useState<'all' | OverrideStatus>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (selectedDate === todayIso) return;
+    let cancelled = false;
+    fetchSessionsByDate(selectedDate).then((list) => {
+      if (!cancelled) setDateSessions(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate, todayIso, selectedOfficeId]);
+
+  const activeSessions = selectedDate === todayIso ? sessions : dateSessions;
 
   const [editingRecord, setEditingRecord] = useState<{
     employee: Employee;
@@ -97,7 +112,7 @@ export const GlobalOverrides: React.FC = () => {
       })
       .map((emp) => {
         const session =
-          sessions.find(
+          activeSessions.find(
             (s) => s.employee_id === emp.id && s.attendance_date === selectedDate
           ) || null;
         const approvedLeave =
@@ -123,7 +138,7 @@ export const GlobalOverrides: React.FC = () => {
         if (statusFilter === 'all') return true;
         return row.currentStatus === statusFilter;
       });
-  }, [employees, sessions, leaveRequests, selectedDate, officeFilter, statusFilter, searchTerm]);
+  }, [employees, activeSessions, leaveRequests, selectedDate, officeFilter, statusFilter, searchTerm]);
 
   const PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
@@ -191,6 +206,14 @@ export const GlobalOverrides: React.FC = () => {
       setFormError('Please provide a leave reason when overriding status to On Leave.');
       return;
     }
+    if (!isNonWorkingStatus && overrideForm.check_in_time && overrideForm.check_out_time) {
+      const ci = new Date(overrideForm.check_in_time).getTime();
+      const co = new Date(overrideForm.check_out_time).getTime();
+      if (!isNaN(ci) && !isNaN(co) && co <= ci) {
+        setFormError('Check-Out time must be after Check-In time.');
+        return;
+      }
+    }
 
     const empOfficeId =
       (editingRecord.employee as any).emp_official_id ||
@@ -237,6 +260,10 @@ export const GlobalOverrides: React.FC = () => {
 
     if (ok) {
       setEditingRecord(null);
+      if (selectedDate !== todayIso) {
+        const list = await fetchSessionsByDate(selectedDate);
+        setDateSessions(list);
+      }
     }
   };
 

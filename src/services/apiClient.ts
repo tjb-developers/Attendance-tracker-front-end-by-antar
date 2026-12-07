@@ -470,12 +470,20 @@ export const holidaysApi = {
 };
 
 export const reportsApi = {
-  getAttendance: (params?: { office_id?: string; timeframe?: string; date?: string; search?: string }) => {
+  getAttendance: (params?: {
+    office_id?: string;
+    timeframe?: 'week' | 'month' | 'year' | string;
+    from?: string;
+    to?: string;
+    date?: string;
+  }) => {
     const q = new URLSearchParams();
     if (params?.office_id && params.office_id !== 'all') q.set('office_id', params.office_id);
+    else if (params?.office_id === 'all') q.set('office_id', 'all');
     if (params?.timeframe) q.set('timeframe', params.timeframe);
+    if (params?.from) q.set('from', params.from);
+    if (params?.to) q.set('to', params.to);
     if (params?.date) q.set('date', params.date);
-    if (params?.search) q.set('search', params.search);
     return apiRequest(`/reports/attendance?${q.toString()}`, { method: 'GET' });
   },
 };

@@ -13,8 +13,61 @@ import {
   Download,
 } from 'lucide-react';
 
+const KEY_LABELS: Record<string, string> = {
+  office_id: 'Office',
+  employee_id: 'Employee',
+  emp_id: 'Employee',
+  admin_id: 'Admin',
+  user_id: 'User',
+  role: 'Role',
+  event: 'Event',
+  reason: 'Reason',
+  status: 'Status',
+  attendance_date: 'Date',
+  leave_type: 'Leave Type',
+  leave_reason: 'Leave Reason',
+  ip_address: 'IP',
+  full_name: 'Name',
+  employee_code: 'Code',
+  designation: 'Designation',
+  admin_remarks: 'Remarks',
+};
+
+const ENUM_VALUE_KEYS = new Set([
+  'role',
+  'event',
+  'status',
+  'leave_type',
+  'type',
+  'action',
+  'scope',
+]);
+
+const toTitleCase = (str: string) =>
+  str
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+
+const parsePayload = (raw: any): Record<string, any> | null => {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed
+        : { details: parsed };
+    } catch {
+      return { details: trimmed };
+    }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  return { details: raw };
+};
+
 export const SystemAuditLogs: React.FC = () => {
-  const { auditLogs, isSuperAdmin } = useApp();
+  const { auditLogs, offices, employees, isSuperAdmin } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState<string>('all');
@@ -31,8 +84,75 @@ export const SystemAuditLogs: React.FC = () => {
     );
   }
 
-  const displayLogs = useMemo(() => {
+  const officeNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    offices.forEach((o) => {
+      const label = o.office_name || (o as any).name;
+      if (o.id && label) map.set(String(o.id).trim().toLowerCase(), label);
+    });
+    return map;
+  }, [offices]);
+
+  const employeeNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    employees.forEach((e) => {
+      if (e.id && e.full_name) map.set(String(e.id).trim().toLowerCase(), e.full_name);
+    });
+    return map;
+  }, [employees]);
+
+  const formatPayloadEntries = (raw: any): Array<{ key: string; label: string; value: string }> => {
+    const obj = parsePayload(raw);
+    if (!obj) return [];
+
+    return Object.entries(obj)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([key, val]) => {
+        const lowerKey = key.toLowerCase();
+        const label = KEY_LABELS[lowerKey] || toTitleCase(key);
+        let displayValue: string;
+
+        const lookupKey = typeof val === 'string' || typeof val === 'number'
+          ? String(val).trim().toLowerCase()
+          : '';
+
+        if ((lowerKey === 'office_id' || lowerKey === 'target_office_id') && lookupKey && officeNameMap.has(lookupKey)) {
+          displayValue = officeNameMap.get(lookupKey)!;
+        } else if ((lowerKey === 'employee_id' || lowerKey === 'emp_id') && lookupKey && employeeNameMap.has(lookupKey)) {
+          displayValue = employeeNameMap.get(lookupKey)!;
+        } else if (typeof val === 'boolean') {
+          displayValue = val ? 'Yes' : 'No';
+        } else if (Array.isArray(val)) {
+          displayValue = val
+            .map((item) => {
+              if (lowerKey === 'office_ids' || lowerKey === 'assigned_office_ids') {
+                const k = String(item).trim().toLowerCase();
+                return officeNameMap.get(k) || String(item);
+              }
+              return typeof item === 'object' ? JSON.stringify(item) : String(item);
+            })
+            .join(', ');
+        } else if (typeof val === 'object') {
+          displayValue = JSON.stringify(val);
+        } else {
+          const strVal = String(val);
+          displayValue = ENUM_VALUE_KEYS.has(lowerKey) ? toTitleCase(strVal) : strVal;
+        }
+
+        return { key, label, value: displayValue };
+      });
+  };
+
+  const nonOverrideLogs = useMemo(() => {
     return auditLogs.filter((log) => {
+      const action = (log.action || '').toLowerCase();
+      const entity = (log.entity || '').toLowerCase();
+      return !action.includes('override') && !entity.includes('override');
+    });
+  }, [auditLogs]);
+
+  const displayLogs = useMemo(() => {
+    return nonOverrideLogs.filter((log) => {
       const matchesSearch =
         log.action.toLowerCase().includes(searchTerm.toLowerCase()) ||
         log.entity.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -43,7 +163,7 @@ export const SystemAuditLogs: React.FC = () => {
       if (actionFilter === 'all') return true;
       return log.action === actionFilter;
     });
-  }, [auditLogs, searchTerm, actionFilter]);
+  }, [nonOverrideLogs, searchTerm, actionFilter]);
 
   const PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
@@ -54,8 +174,8 @@ export const SystemAuditLogs: React.FC = () => {
   const paginatedLogs = displayLogs.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const uniqueActions = useMemo(() => {
-    return Array.from(new Set(auditLogs.map((l) => l.action)));
-  }, [auditLogs]);
+    return Array.from(new Set(nonOverrideLogs.map((l) => l.action)));
+  }, [nonOverrideLogs]);
 
   const handleExportLogs = () => {
     const headers = ['Timestamp', 'Administrator', 'Action', 'Entity', 'IP Address', 'Payload'];
@@ -93,7 +213,7 @@ export const SystemAuditLogs: React.FC = () => {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-500">
-            Immutable administrative trails: who approved leaves, verified field work intervals, calibrated geofences, and executed overrides.
+            Immutable activity trails across the mobile app and web panel: logins, attendance events, leave & field work approvals, geofence calibrations, and system changes.
           </p>
         </div>
 
@@ -208,8 +328,26 @@ export const SystemAuditLogs: React.FC = () => {
                   </td>
 
                   {/* Payload */}
-                  <td className="py-3.5 px-4 font-mono text-[10px] text-slate-600 max-w-sm truncate">
-                    {log.payload ? JSON.stringify(log.payload) : '{}'}
+                  <td className="py-3.5 px-4 font-sans max-w-md">
+                    {(() => {
+                      const entries = formatPayloadEntries(log.payload);
+                      if (entries.length === 0) {
+                        return <span className="text-[11px] text-slate-400 italic">No extra details</span>;
+                      }
+                      return (
+                        <div className="flex flex-wrap gap-1.5">
+                          {entries.map((entry) => (
+                            <span
+                              key={entry.key}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px] text-slate-700"
+                            >
+                              <span className="font-semibold text-slate-500">{entry.label}:</span>
+                              <span className="font-medium text-slate-800 break-words">{entry.value}</span>
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               )))}

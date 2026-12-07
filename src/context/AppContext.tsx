@@ -22,6 +22,7 @@ import {
   leavesApi,
   holidaysApi,
   announcementsApi,
+  auditLogsApi,
   setAuthToken,
   clearAuthToken,
   getAuthToken,
@@ -391,6 +392,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (Array.isArray(payload?.leave_entitlements)) return payload.leave_entitlements;
     if (Array.isArray(payload?.overtime)) return payload.overtime;
     if (Array.isArray(payload?.days)) return payload.days;
+    if (Array.isArray(payload?.logs)) return payload.logs;
+    if (Array.isArray(payload?.audit_logs)) return payload.audit_logs;
     if (Array.isArray(payload?.data?.announcements)) return payload.data.announcements;
     if (Array.isArray(payload?.data?.items)) return payload.data.items;
     if (Array.isArray(payload?.data?.rows)) return payload.data.rows;
@@ -840,6 +843,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           };
         };
         setAnnouncements(extractArray<any>(annRes.data).map(normalizeAnnouncement));
+      }
+
+      // 8. Fetch audit logs (Super Admin only)
+      if (isSuperAdmin) {
+        const auditRes = await auditLogsApi.getAll({ limit: 500 });
+        if (auditRes.data) {
+          setAuditLogs(extractArray<AuditLog>(auditRes.data));
+        }
+      } else {
+        setAuditLogs([]);
       }
 
       setLastUpdated(new Date());

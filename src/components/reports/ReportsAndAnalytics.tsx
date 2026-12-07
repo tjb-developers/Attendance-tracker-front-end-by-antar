@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { attendanceApi } from '../../services/apiClient';
+import { reportsApi } from '../../services/apiClient';
 import { PaginationBar } from '../common/PaginationBar';
 import { EmployeeAttendanceCalendarModal } from '../employees/EmployeeAttendanceCalendarModal';
 import {
@@ -17,82 +17,148 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { Employee, OvertimeQueueItem } from '../../types';
+import { Employee } from '../../types';
+
+const getDateRangeForTimeframe = (tf: 'week' | 'month' | 'year') => {
+  const now = new Date();
+  const to = now.toLocaleDateString('en-CA');
+  const start = new Date(now);
+  if (tf === 'week') {
+    const day = start.getDay();
+    const diff = day === 0 ? 6 : day - 1; // Monday start
+    start.setDate(start.getDate() - diff);
+  } else if (tf === 'month') {
+    start.setDate(1);
+  } else {
+    start.setMonth(0, 1);
+  }
+  return { from: start.toLocaleDateString('en-CA'), to };
+};
 
 export const ReportsAndAnalytics: React.FC = () => {
   const { filteredEmployees, filteredSessions, offices, selectedOfficeId } = useApp();
 
   const [timeframe, setTimeframe] = useState<'week' | 'month' | 'year'>('month');
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [approvedOvertime, setApprovedOvertime] = useState<OvertimeQueueItem[]>([]);
+  const [backendReportRows, setBackendReportRows] = useState<any[] | null>(null);
+  const [backendSummary, setBackendSummary] = useState<any | null>(null);
+  const [loadingReport, setLoadingReport] = useState(false);
   const [calendarEmployee, setCalendarEmployee] = useState<Employee | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    attendanceApi
-      .getOvertimeQueue({ office_id: selectedOfficeId, status: 'approved' })
+    const { from, to } = getDateRangeForTimeframe(timeframe);
+    setLoadingReport(true);
+    reportsApi
+      .getAttendance({
+        office_id: selectedOfficeId,
+        timeframe,
+        from,
+        to,
+      })
       .then((res) => {
-        if (!cancelled && !res.error && Array.isArray(res.data?.overtime)) {
-          setApprovedOvertime(res.data.overtime);
+        if (cancelled) return;
+        if (!res.error && res.data) {
+          const rows = Array.isArray(res.data.employees)
+            ? res.data.employees
+            : Array.isArray(res.data.reports)
+              ? res.data.reports
+              : null;
+          setBackendReportRows(rows);
+          setBackendSummary(res.data.summary || null);
+        } else {
+          setBackendReportRows(null);
+          setBackendSummary(null);
         }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReport(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedOfficeId]);
+  }, [selectedOfficeId, timeframe]);
 
   // Daily target hours standard: 7 hours 30 mins = 450 minutes (10:00 AM to 05:30 PM minus 60m break = 390m or 450m shift)
   const STANDARD_DAILY_WORKING_MINS = 390;
 
   // Aggregate metrics per employee
   const employeeReportData = useMemo(() => {
-    return filteredEmployees.map((emp) => {
-      // Find sessions belonging to employee
-      const empSessions = filteredSessions.filter((s) => s.employee_id === emp.id);
+    const baseRows = backendReportRows
+      ? backendReportRows.map((r: any) => {
+          const empId = r.employee_id || r.emp_id;
+          const matchedEmp =
+            filteredEmployees.find((e) => e.id === empId) ||
+            ({
+              id: empId,
+              employee_code: r.employee_code || '',
+              full_name: r.full_name || 'Employee',
+              designation: r.designation || '',
+              email: '',
+              mobile_number: '',
+              office_id: r.office_id || '',
+              created_at: '',
+            } as Employee);
 
-      const daysPresent = empSessions.filter(
-        (s) => s.active_status !== 'not_checked_in' && s.active_status !== 'incomplete'
-      ).length;
-      const totalWorkingMins = empSessions.reduce((acc, s) => acc + s.confirmed_working_minutes, 0);
-      const totalBreakMins = empSessions.reduce((acc, s) => acc + s.actual_break_minutes, 0);
-      const approvedDutyMins = empSessions.reduce((acc, s) => acc + s.approved_official_work_minutes, 0);
+          return {
+            employee: matchedEmp,
+            totalWorkingDays: Number(r.total_working_days ?? r.scheduled_working_days ?? 0),
+            daysPresent: Number(r.days_present ?? 0),
+            daysAbsent: Number(r.days_absent ?? 0),
+            totalWorkingMins: Number(r.total_working_minutes ?? r.office_working_minutes ?? 0),
+            totalBreakMins: Number(r.total_break_minutes ?? 0),
+            approvedDutyMins: Number(r.approved_official_work_minutes ?? 0),
+            overtimeMins: Number(r.approved_overtime_minutes ?? 0),
+            deficitMins: Number(r.deficit_minutes ?? 0),
+          };
+        })
+      : filteredEmployees.map((emp) => {
+          const empSessions = filteredSessions.filter((s) => s.employee_id === emp.id);
+          const daysPresent = empSessions.filter(
+            (s) => s.active_status !== 'not_checked_in' && s.active_status !== 'incomplete'
+          ).length;
+          const totalWorkingMins = empSessions.reduce(
+            (acc, s) => acc + s.confirmed_working_minutes,
+            0
+          );
+          const totalBreakMins = empSessions.reduce((acc, s) => acc + s.actual_break_minutes, 0);
+          const approvedDutyMins = empSessions.reduce(
+            (acc, s) => acc + s.approved_official_work_minutes,
+            0
+          );
+          const totalWorkingDaysInPeriod =
+            timeframe === 'week' ? 5 : timeframe === 'month' ? 22 : 250;
+          const expectedWorkingMins = daysPresent * STANDARD_DAILY_WORKING_MINS;
+          let overtimeMins = 0;
+          let deficitMins = 0;
+          if (totalWorkingMins > expectedWorkingMins) {
+            overtimeMins = totalWorkingMins - expectedWorkingMins;
+          } else if (totalWorkingMins < expectedWorkingMins) {
+            deficitMins = expectedWorkingMins - totalWorkingMins;
+          }
+          return {
+            employee: emp,
+            totalWorkingDays: totalWorkingDaysInPeriod,
+            daysPresent,
+            daysAbsent: Math.max(0, totalWorkingDaysInPeriod - daysPresent),
+            totalWorkingMins,
+            totalBreakMins,
+            approvedDutyMins,
+            overtimeMins,
+            deficitMins,
+          };
+        });
 
-      // Expected working minutes
-      const totalWorkingDaysInPeriod = timeframe === 'week' ? 5 : timeframe === 'month' ? 22 : 250;
-      const expectedWorkingMins = daysPresent * STANDARD_DAILY_WORKING_MINS;
-
-      const empApprovedOtMins = approvedOvertime
-        .filter((o) => o.emp_id === emp.id)
-        .reduce((acc, o) => acc + (Number(o.overtime_duration) || 0), 0);
-
-      let overtimeMins = empApprovedOtMins;
-      let deficitMins = 0;
-
-      if (totalWorkingMins > expectedWorkingMins && overtimeMins === 0) {
-        overtimeMins = totalWorkingMins - expectedWorkingMins;
-      } else if (totalWorkingMins < expectedWorkingMins) {
-        deficitMins = expectedWorkingMins - totalWorkingMins;
-      }
-
-      return {
-        employee: emp,
-        totalWorkingDays: totalWorkingDaysInPeriod,
-        daysPresent,
-        daysAbsent: Math.max(0, totalWorkingDaysInPeriod - daysPresent),
-        totalWorkingMins,
-        totalBreakMins,
-        approvedDutyMins,
-        overtimeMins,
-        deficitMins,
-      };
-    }).filter(({ employee }) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return baseRows;
+    return baseRows.filter(({ employee }) => {
       return (
-        employee.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        employee.employee_code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        employee.designation.toLowerCase().includes(searchTerm.toLowerCase())
+        employee.full_name.toLowerCase().includes(q) ||
+        employee.employee_code.toLowerCase().includes(q) ||
+        employee.designation.toLowerCase().includes(q)
       );
     });
-  }, [filteredEmployees, filteredSessions, approvedOvertime, timeframe, searchTerm]);
+  }, [backendReportRows, filteredEmployees, filteredSessions, timeframe, searchTerm]);
 
   const PAGE_SIZE = 10;
   const [currentPage, setCurrentPage] = useState(1);
@@ -103,11 +169,30 @@ export const ReportsAndAnalytics: React.FC = () => {
   const paginatedReportData = employeeReportData.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   // Overall summary metrics
-  const totalEmployees = employeeReportData.length;
-  const aggregateWorkingHours = (employeeReportData.reduce((acc, r) => acc + r.totalWorkingMins, 0) / 60).toFixed(1);
-  const aggregateBreakHours = (employeeReportData.reduce((acc, r) => acc + r.totalBreakMins, 0) / 60).toFixed(1);
-  const aggregateOutDutyHours = (employeeReportData.reduce((acc, r) => acc + r.approvedDutyMins, 0) / 60).toFixed(1);
-  const aggregateOvertimeHours = (employeeReportData.reduce((acc, r) => acc + r.overtimeMins, 0) / 60).toFixed(1);
+  const totalEmployees =
+    !searchTerm.trim() && backendSummary?.total_employees !== undefined
+      ? Number(backendSummary.total_employees)
+      : employeeReportData.length;
+  const aggregateWorkingHours = (
+    (!searchTerm.trim() && backendSummary?.total_working_minutes !== undefined
+      ? Number(backendSummary.total_working_minutes)
+      : employeeReportData.reduce((acc, r) => acc + r.totalWorkingMins, 0)) / 60
+  ).toFixed(1);
+  const aggregateBreakHours = (
+    (!searchTerm.trim() && backendSummary?.total_break_minutes !== undefined
+      ? Number(backendSummary.total_break_minutes)
+      : employeeReportData.reduce((acc, r) => acc + r.totalBreakMins, 0)) / 60
+  ).toFixed(1);
+  const aggregateOutDutyHours = (
+    (!searchTerm.trim() && backendSummary?.approved_official_work_minutes !== undefined
+      ? Number(backendSummary.approved_official_work_minutes)
+      : employeeReportData.reduce((acc, r) => acc + r.approvedDutyMins, 0)) / 60
+  ).toFixed(1);
+  const aggregateOvertimeHours = (
+    (!searchTerm.trim() && backendSummary?.approved_overtime_minutes !== undefined
+      ? Number(backendSummary.approved_overtime_minutes)
+      : employeeReportData.reduce((acc, r) => acc + r.overtimeMins, 0)) / 60
+  ).toFixed(1);
 
   const formatHours = (minutes: number) => {
     const hrs = (minutes / 60).toFixed(1);

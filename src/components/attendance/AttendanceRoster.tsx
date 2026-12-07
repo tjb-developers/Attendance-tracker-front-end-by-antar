@@ -19,6 +19,7 @@ import {
 import { AttendanceSession, Employee, AttendanceCalendarDay, OvertimeQueueItem } from '../../types';
 import { ActiveTab } from '../layout/Sidebar';
 import { AttendanceDateFilter, getTodayIso } from './AttendanceDateFilter';
+import { computeLateAndEarlyMinutes, formatTimeDisplay } from '../../utils/attendanceTime';
 
 export interface AttendanceRosterProps {
   onNavigate?: (tab: ActiveTab) => void;
@@ -227,12 +228,8 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
     return `${hrs}h ${mins}m`;
   };
 
-  const formatTimeStr = (isoString?: string | null, emptyLabel = '--:--') => {
-    if (!isoString) return emptyLabel;
-    const d = new Date(isoString);
-    if (isNaN(d.getTime())) return isoString;
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
+  const formatTimeStr = (isoString?: string | null, emptyLabel = '--:--') =>
+    formatTimeDisplay(isoString, emptyLabel);
 
   return (
     <>
@@ -614,24 +611,28 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
         const empAny = employee as any;
         const sessionAny = session as any;
         const dayAny = viewingDay as any;
-        const off = offices.find((o) => o.id === (employee.office_id || empAny.emp_official_id));
+        const off = offices.find(
+          (o) => o.id === (session.office_id || employee.office_id || empAny.emp_official_id)
+        );
         const photoUrl = empAny.emp_photo_url || empAny.photo_url;
 
-        const officeStartDisplay = dayAny?.schedule_start_at
-          ? formatTimeStr(dayAny.schedule_start_at)
-          : off?.office_start_time || off?.shift_start_time || '—';
-        const officeEndDisplay = dayAny?.schedule_end_at
-          ? formatTimeStr(dayAny.schedule_end_at)
-          : off?.office_end_time || off?.shift_end_time || '—';
-        const schedBreakStart = dayAny?.schedule_break_start_at
-          ? formatTimeStr(dayAny.schedule_break_start_at)
-          : off?.break_start_time || '—';
-        const schedBreakEnd = dayAny?.schedule_break_end_at
-          ? formatTimeStr(dayAny.schedule_break_end_at)
-          : off?.break_end_time || '—';
+        const officeStartRaw = dayAny?.schedule_start_at || off?.office_start_time || off?.shift_start_time;
+        const officeEndRaw = dayAny?.schedule_end_at || off?.office_end_time || off?.shift_end_time;
+        const officeStartDisplay = formatTimeStr(officeStartRaw, '—');
+        const officeEndDisplay = formatTimeStr(officeEndRaw, '—');
+        const schedBreakStart = formatTimeStr(
+          dayAny?.schedule_break_start_at || off?.break_start_time,
+          '—'
+        );
+        const schedBreakEnd = formatTimeStr(
+          dayAny?.schedule_break_end_at || off?.break_end_time,
+          '—'
+        );
 
-        const checkInDisplay = formatTimeStr(viewingDay?.check_in_at ?? session.check_in_time, '—');
-        const checkOutDisplay = formatTimeStr(viewingDay?.check_out_at ?? session.check_out_time, '—');
+        const checkInRaw = viewingDay?.check_in_at ?? session.check_in_time;
+        const checkOutRaw = viewingDay?.check_out_at ?? session.check_out_time;
+        const checkInDisplay = formatTimeStr(checkInRaw, '—');
+        const checkOutDisplay = formatTimeStr(checkOutRaw, '—');
         const breakStartDisplay = formatTimeStr(viewingDay?.break_start_at ?? sessionAny.break_start_at, '—');
         const breakEndDisplay = formatTimeStr(viewingDay?.break_end_at ?? sessionAny.break_end_at, '—');
         const breakMins = Number(viewingDay?.break_duration ?? sessionAny.break_duration ?? session.actual_break_minutes ?? 0);
@@ -656,14 +657,21 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
         const otStatus = viewingOvertime?.overtime_status ?? dayAny?.overtime_status;
         const otApprovedAt = viewingOvertime?.approved_at ?? dayAny?.approved_at;
         const overtimeCreditedMins = Number(
-          viewingDay?.credited_work_minutes ??
-            (otDuration > 0 ? otDuration : undefined) ??
-            viewingDay?.total_work_duration ??
-            sessionAny.overtime_duration ??
+          dayAny?.approved_overtime_minutes ??
+            (otStatus === 'approved' && otDuration > 0 ? otDuration : undefined) ??
+            sessionAny.approved_overtime_minutes ??
+            dayAny?.total_overtime_duration ??
+            sessionAny.total_overtime_duration ??
             0
         );
-        const lateMins = Number(viewingDay?.late_duration ?? sessionAny.late_duration ?? 0) || 0;
-        const earlyMins = Number(viewingDay?.early_exit_duration ?? sessionAny.early_exit_duration ?? 0) || 0;
+        const { lateMins, earlyMins } = computeLateAndEarlyMinutes({
+          shiftStart: officeStartRaw,
+          shiftEnd: officeEndRaw,
+          checkIn: checkInRaw,
+          checkOut: checkOutRaw,
+          backendLate: viewingDay?.late_duration ?? sessionAny.late_duration,
+          backendEarly: viewingDay?.early_exit_duration ?? sessionAny.early_exit_duration,
+        });
 
         const hasOvertime = Boolean(otStart || otEnd || otDuration > 0);
         const overtimeReason =
@@ -765,29 +773,72 @@ export const AttendanceRoster: React.FC<AttendanceRosterProps> = ({
                     {/* 3-Column Attendance Timeline Cards */}
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
                       {/* Shift Check-In / Check-Out */}
-                      <div className="p-3.5 rounded-xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/60 to-white shadow-xs">
-                        <div className="flex items-center gap-2 mb-2">
-                          <span className="p-1.5 rounded-lg bg-emerald-100 text-emerald-700">
-                            <LogIn className="w-3.5 h-3.5" />
-                          </span>
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-900">
-                            Shift Attendance
-                          </span>
+                      <div
+                        className={`p-3.5 rounded-xl border shadow-xs ${
+                          lateMins > 0
+                            ? 'border-rose-200/80 bg-gradient-to-br from-rose-50/60 to-white'
+                            : 'border-emerald-200/80 bg-gradient-to-br from-emerald-50/60 to-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`p-1.5 rounded-lg ${
+                                lateMins > 0
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              <LogIn className="w-3.5 h-3.5" />
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                                lateMins > 0 ? 'text-rose-900' : 'text-emerald-900'
+                              }`}
+                            >
+                              Shift Attendance
+                            </span>
+                          </div>
+                          {lateMins > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-rose-100 text-rose-800">
+                              Late {formatMins(lateMins)}
+                            </span>
+                          )}
                         </div>
                         <div className="grid grid-cols-2 gap-2.5">
-                          <div className="bg-white/90 rounded-lg border border-emerald-100 px-3 py-2">
+                          <div
+                            className={`bg-white/90 rounded-lg border px-3 py-2 ${
+                              lateMins > 0 ? 'border-rose-200' : 'border-emerald-100'
+                            }`}
+                          >
                             <span className="text-slate-400 block text-[10px] uppercase font-bold">
                               Check-In
                             </span>
-                            <span className="font-bold text-slate-900 font-mono text-xs sm:text-sm whitespace-nowrap">
+                            <span
+                              className={`font-bold font-mono text-xs sm:text-sm whitespace-nowrap ${
+                                lateMins > 0 ? 'text-rose-700' : 'text-slate-900'
+                              }`}
+                            >
                               {checkInDisplay}
                             </span>
                           </div>
-                          <div className="bg-white/90 rounded-lg border border-emerald-100 px-3 py-2">
+                          <div
+                            className={`bg-white/90 rounded-lg border px-3 py-2 ${
+                              earlyMins > 0
+                                ? 'border-rose-200'
+                                : lateMins > 0
+                                ? 'border-slate-200'
+                                : 'border-emerald-100'
+                            }`}
+                          >
                             <span className="text-slate-400 block text-[10px] uppercase font-bold">
                               Check-Out
                             </span>
-                            <span className="font-bold text-slate-900 font-mono text-xs sm:text-sm whitespace-nowrap">
+                            <span
+                              className={`font-bold font-mono text-xs sm:text-sm whitespace-nowrap ${
+                                earlyMins > 0 ? 'text-rose-700' : 'text-slate-900'
+                              }`}
+                            >
                               {checkOutDisplay}
                             </span>
                           </div>
