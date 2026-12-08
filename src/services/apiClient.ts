@@ -28,9 +28,21 @@ function notifyLoading() {
 
 export function getApiBaseUrl(): string {
   const envUrl = (import.meta as any).env?.VITE_API_BASE_URL;
-  const raw = envUrl
+  let raw = envUrl
     ? String(envUrl).trim().replace(/\/+$/, '')
     : 'https://attendancetrackerbackend.tripurajalboard.com/api/v1';
+
+  // Prevent Mixed Content blocks when the web app is served over HTTPS
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'https:' &&
+    raw.startsWith('http://') &&
+    !raw.startsWith('http://localhost') &&
+    !raw.startsWith('http://127.0.0.1')
+  ) {
+    raw = `https://${raw.slice('http://'.length)}`;
+  }
+
   return raw.endsWith('/api/v1') ? raw : `${raw}/api/v1`;
 }
 
