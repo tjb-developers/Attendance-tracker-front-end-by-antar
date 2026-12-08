@@ -98,6 +98,7 @@ export const ReportsAndAnalytics: React.FC = () => {
               mobile_number: '',
               office_id: r.office_id || '',
               created_at: '',
+              emp_DOJ: r.emp_DOJ || r.date_of_joining || null,
             } as Employee);
 
           return {

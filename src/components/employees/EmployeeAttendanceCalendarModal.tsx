@@ -28,6 +28,19 @@ const STATUS_BADGE: Record<CalendarDayStatus, { label: string; cls: string }> = 
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
+const normalizeIsoDate = (raw: unknown): string | null => {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // YYYY-MM-DD or ISO timestamp
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  // DD-MM-YYYY or DD/MM/YYYY
+  const dmyMatch = trimmed.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+  return null;
+};
+
 export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalendarModalProps> = ({
   employee,
   onClose,
@@ -37,6 +50,7 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
   const [month, setMonth] = useState(now.getMonth()); // 0-indexed
   const [days, setDays] = useState<AttendanceCalendarDay[]>([]);
   const [summary, setSummary] = useState<AttendanceCalendarSummary | null>(null);
+  const [calendarDoj, setCalendarDoj] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,6 +71,13 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
       }
       setDays(Array.isArray(res.data?.days) ? res.data.days : []);
       setSummary(res.data?.summary || null);
+      const apiDoj = normalizeIsoDate(
+        res.data?.emp_DOJ ??
+          res.data?.date_of_joining ??
+          res.data?.employee?.emp_DOJ ??
+          res.data?.employee?.date_of_joining
+      );
+      setCalendarDoj(apiDoj);
     } finally {
       setLoading(false);
     }
@@ -96,13 +117,13 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
-  const dojIso = (() => {
-    const raw = (employee as any).emp_DOJ || (employee as any).date_of_joining;
-    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 10) : null;
-  })();
+  const dojIso =
+    normalizeIsoDate((employee as any).emp_DOJ || (employee as any).date_of_joining) ||
+    calendarDoj;
 
   const effectiveDays = days.map((d) => {
-    if (dojIso && d.day && d.day < dojIso) {
+    const dayIso = normalizeIsoDate(d.day) || (typeof d.day === 'string' ? d.day.slice(0, 10) : '');
+    if (dojIso && dayIso && dayIso < dojIso) {
       return { ...d, status: 'not_joined' as CalendarDayStatus };
     }
     return d;
@@ -133,7 +154,7 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
               </h3>
               <p className="text-[11px] text-slate-300 font-mono">
                 {employee.employee_code}
-                {dojIso ? ` • DOJ: ${dojIso}` : ''}
+                {dojIso ? ` • DOJ: ${dojIso}` : ' • DOJ: Not Set'}
               </p>
             </div>
           </div>
@@ -229,13 +250,13 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
                       label: d.status,
                       cls: 'bg-slate-100 text-slate-700 border-slate-200',
                     };
-                    const dojIso = (() => {
-    const raw = (employee as any).emp_DOJ || (employee as any).date_of_joining;
-    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 10) : null;
-  })();
+                    const dojIso =
+    normalizeIsoDate((employee as any).emp_DOJ || (employee as any).date_of_joining) ||
+    calendarDoj;
 
   const effectiveDays = days.map((d) => {
-    if (dojIso && d.day && d.day < dojIso) {
+    const dayIso = normalizeIsoDate(d.day) || (typeof d.day === 'string' ? d.day.slice(0, 10) : '');
+    if (dojIso && dayIso && dayIso < dojIso) {
       return { ...d, status: 'not_joined' as CalendarDayStatus };
     }
     return d;
