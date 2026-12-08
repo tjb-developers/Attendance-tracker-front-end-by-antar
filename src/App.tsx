@@ -59,7 +59,7 @@ export const AppContent: React.FC = () => {
     sessionStorage.setItem('tjb_active_tab', tab);
     window.history.replaceState(null, '', `#${tab}`);
     if (changed && currentUser) {
-      refreshData();
+      refreshData(false);
     }
   };
 

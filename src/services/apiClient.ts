@@ -99,7 +99,8 @@ export async function apiRequest<T = any>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const trackLoading = !suppressGlobalLoader;
+  const method = (options.method || 'GET').toUpperCase();
+  const trackLoading = !suppressGlobalLoader && method !== 'GET';
   if (trackLoading) {
     activeRequests++;
     notifyLoading();

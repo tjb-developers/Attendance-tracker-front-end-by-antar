@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, ReactNode } from 'react';
 import { appAlert } from '../components/common/AppDialog';
 import {
   AdminUser,
@@ -57,7 +57,7 @@ interface AppContextType {
   announcements: Announcement[];
   isLoading: boolean;
   lastUpdated: Date;
-  refreshData: () => Promise<void>;
+  refreshData: (force?: boolean) => Promise<void>;
 
   // Auth
   login: (
@@ -297,6 +297,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [selectedOfficeId, setSelectedOfficeId] = useState<string>('all');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const lastRefreshAtRef = useRef<number>(0);
+  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const currentRole = currentUser?.role || 'admin';
@@ -634,7 +636,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
 
   // Fetch all live data strictly from backend REST APIs
-  const refreshData = async () => {
+  const refreshData = async (force = true): Promise<void> => {
+    if (!force && Date.now() - lastRefreshAtRef.current < 10000) {
+      return;
+    }
+    if (inFlightRefreshRef.current) {
+      return inFlightRefreshRef.current;
+    }
+
+    const run = (async () => {
     try {
       const todayIso = new Date().toLocaleDateString('en-CA');
 
@@ -715,7 +725,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       let newSessions = extractArray<any>(sessRes.data)
         .map((s) => normalizeSession(s, staffOnly))
         .filter((s) => !s.attendance_date || s.attendance_date.slice(0, 10) === todayIso);
-      if ((sessRes.error || newSessions.length === 0) && staffOnly.length > 0) {
+      if (sessRes.error && staffOnly.length > 0) {
         const todayIso = new Date().toLocaleDateString('en-CA');
         const targetStaff =
           selectedOfficeId === 'all'
@@ -866,10 +876,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setAuditLogs([]);
       }
 
+      lastRefreshAtRef.current = Date.now();
       setLastUpdated(new Date());
     } catch (err) {
       console.warn('[AppContext] API synchronization notice:', err);
+    } finally {
+      inFlightRefreshRef.current = null;
     }
+    })();
+
+    inFlightRefreshRef.current = run;
+    return run;
   };
 
   // On mount: wipe legacy localStorage mock data and authenticate via Bearer token with backend /auth/me

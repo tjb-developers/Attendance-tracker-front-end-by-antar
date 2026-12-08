@@ -347,7 +347,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleMobileSidebar }) =
         {/* Right side: Live Sync, Clickable User Profile */}
         <div className="flex items-center gap-3 sm:gap-4">
           <button
-            onClick={refreshData}
+            onClick={() => refreshData(true)}
             disabled={isLoading}
             title={`Last updated: ${lastUpdated.toLocaleTimeString()}. Click to refresh.`}
             className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer disabled:opacity-60"
