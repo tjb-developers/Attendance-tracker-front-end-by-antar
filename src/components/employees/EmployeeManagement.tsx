@@ -351,6 +351,10 @@ export const EmployeeManagement: React.FC = () => {
       setFormError('Employee Designation (emp_desig) is mandatory.');
       return;
     }
+    if (!formData.emp_DOJ.trim()) {
+      setFormError('Date of Joining (DOJ) is mandatory.');
+      return;
+    }
 
     const trimmedCode = formData.employee_code.trim().toUpperCase();
     if (!trimmedCode || trimmedCode.length < 1 || trimmedCode.length > 100) {
@@ -1085,10 +1089,11 @@ export const EmployeeManagement: React.FC = () => {
 
                 <div>
                   <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
-                    Date of Joining (DOJ)
+                    Date of Joining (DOJ) <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="date"
+                    required
                     value={formData.emp_DOJ}
                     onChange={(e) => setFormData({ ...formData, emp_DOJ: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"

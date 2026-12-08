@@ -341,6 +341,10 @@ export const AdminManagement: React.FC = () => {
       setFormError('Email Address (emp_email) is mandatory.');
       return;
     }
+    if (!formData.emp_DOJ.trim()) {
+      setFormError('Date of Joining (DOJ) is mandatory.');
+      return;
+    }
 
     const trimmedCode = formData.employee_code.trim().toUpperCase();
     if (formData.emp_phone.trim() && !/^\d{10}$/.test(formData.emp_phone.trim())) {
@@ -841,10 +845,11 @@ export const AdminManagement: React.FC = () => {
 
                     <div>
                       <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
-                        Date of Joining (DOJ)
+                        Date of Joining (DOJ) <span className="text-rose-500">*</span>
                       </label>
                       <input
                         type="date"
+                        required
                         value={formData.emp_DOJ}
                         onChange={(e) => setFormData({ ...formData, emp_DOJ: e.target.value })}
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:ring-2 focus:ring-indigo-600 focus:outline-none"
@@ -1454,10 +1459,11 @@ export const AdminManagement: React.FC = () => {
 
                   <div>
                     <label className="block text-slate-700 font-bold uppercase tracking-wider text-[10px] mb-1">
-                      Date of Joining (DOJ)
+                      Date of Joining (DOJ) <span className="text-rose-500">*</span>
                     </label>
                     <input
                       type="date"
+                      required
                       value={formData.emp_DOJ}
                       onChange={(e) => setFormData({ ...formData, emp_DOJ: e.target.value })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:ring-2 focus:ring-indigo-600 focus:outline-none"

@@ -73,9 +73,15 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
       setSummary(res.data?.summary || null);
       const apiDoj = normalizeIsoDate(
         res.data?.emp_DOJ ??
+          res.data?.emp_doj ??
           res.data?.date_of_joining ??
+          res.data?.doj ??
+          res.data?.joining_date ??
           res.data?.employee?.emp_DOJ ??
-          res.data?.employee?.date_of_joining
+          res.data?.employee?.emp_doj ??
+          res.data?.employee?.date_of_joining ??
+          res.data?.employee?.doj ??
+          res.data?.employee?.joining_date
       );
       setCalendarDoj(apiDoj);
     } finally {
@@ -117,9 +123,15 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
+  const empAny = employee as any;
   const dojIso =
-    normalizeIsoDate((employee as any).emp_DOJ || (employee as any).date_of_joining) ||
-    calendarDoj;
+    normalizeIsoDate(
+      empAny.emp_DOJ ||
+        empAny.emp_doj ||
+        empAny.date_of_joining ||
+        empAny.doj ||
+        empAny.joining_date
+    ) || calendarDoj;
 
   const effectiveDays = days.map((d) => {
     const dayIso = normalizeIsoDate(d.day) || (typeof d.day === 'string' ? d.day.slice(0, 10) : '');
@@ -250,31 +262,7 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
                       label: d.status,
                       cls: 'bg-slate-100 text-slate-700 border-slate-200',
                     };
-                    const dojIso =
-    normalizeIsoDate((employee as any).emp_DOJ || (employee as any).date_of_joining) ||
-    calendarDoj;
-
-  const effectiveDays = days.map((d) => {
-    const dayIso = normalizeIsoDate(d.day) || (typeof d.day === 'string' ? d.day.slice(0, 10) : '');
-    if (dojIso && dayIso && dayIso < dojIso) {
-      return { ...d, status: 'not_joined' as CalendarDayStatus };
-    }
-    return d;
-  });
-
-  const effectiveSummary = summary
-    ? {
-        ...summary,
-        present_days: effectiveDays.filter(
-          (d) => d.status === 'present' || d.status === 'in_progress' || d.status === 'weekly_off_worked' || d.status === 'holiday_worked'
-        ).length,
-        absent_days: effectiveDays.filter((d) => d.status === 'absent').length,
-        leave_days: effectiveDays.filter((d) => d.status === 'on_leave').length,
-        official_holidays: effectiveDays.filter((d) => d.status === 'official_holiday').length,
-      }
-    : null;
-
-  return (
+                    return (
                       <tr key={d.day} className="hover:bg-slate-50">
                         <td className="py-2.5 px-3 font-mono font-bold text-slate-800">{d.day}</td>
                         <td className="py-2.5 px-3">
