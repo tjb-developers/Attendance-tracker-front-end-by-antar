@@ -30,7 +30,7 @@ export function getApiBaseUrl(): string {
   const envUrl = (import.meta as any).env?.VITE_API_BASE_URL;
   const raw = envUrl
     ? String(envUrl).trim().replace(/\/+$/, '')
-    : 'http://attendancetrackerbackend.tripurajalboard.com/api/v1';
+    : 'https://attendancetrackerbackend.tripurajalboard.com/api/v1';
   return raw.endsWith('/api/v1') ? raw : `${raw}/api/v1`;
 }
 
