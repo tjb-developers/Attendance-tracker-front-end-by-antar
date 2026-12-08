@@ -636,13 +636,38 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Fetch all live data strictly from backend REST APIs
   const refreshData = async () => {
     try {
-      // 1. Fetch offices
-      const offRes = await officesApi.getAll();
+      const todayIso = new Date().toLocaleDateString('en-CA');
+
+      // Fetch independent resources in parallel to avoid sequential network waterfalls
+      const [
+        offRes,
+        adminRes,
+        empRes,
+        sessRes,
+        fwRes,
+        leaveRes,
+        holRes,
+        annRes,
+        auditRes,
+      ] = await Promise.all([
+        officesApi.getAll(),
+        adminsApi.getAll(),
+        employeesApi.getAll({ office_id: selectedOfficeId }),
+        attendanceApi.getAllSessions({ office_id: selectedOfficeId, date: todayIso }),
+        attendanceApi.getFieldWorkQueue({ office_id: selectedOfficeId, status: 'all' }),
+        leavesApi.getAll({ office_id: selectedOfficeId }),
+        holidaysApi.getAll({ office_id: selectedOfficeId }),
+        announcementsApi.getAll({ office_id: selectedOfficeId }),
+        isSuperAdmin
+          ? auditLogsApi.getAll({ limit: 200 })
+          : Promise.resolve({ data: null, error: null, status: 200 }),
+      ]);
+
+      // 1. Process offices
       const newOffices = extractArray<any>(offRes.data).map(normalizeOffice);
       setOffices(newOffices);
 
-      // 2. Fetch admins
-      const adminRes = await adminsApi.getAll();
+      // 2. Process admins
       const newAdmins = extractArray<AdminUser>(adminRes.data);
       setAdmins(newAdmins);
 
@@ -652,8 +677,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       );
       const adminIds = new Set(newAdmins.map((a) => a.id).filter(Boolean));
 
-      // 3. Fetch employees for active office
-      const empRes = await employeesApi.getAll({ office_id: selectedOfficeId });
+      // 3. Process employees for active office
       const rawEmps = extractArray<Employee>(empRes.data);
 
       // STRICT FILTER: Super Admin and Admins must NEVER be counted or listed as employees
@@ -687,12 +711,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       setEmployees(staffOnly);
 
-      // 4. Fetch today's live attendance sessions (with GET /attendance/calendar today fallback)
-      const todayIso = new Date().toLocaleDateString('en-CA');
-      const sessRes = await attendanceApi.getAllSessions({
-        office_id: selectedOfficeId,
-        date: todayIso,
-      });
+      // 4. Process today's live attendance sessions (with GET /attendance/calendar today fallback)
       let newSessions = extractArray<any>(sessRes.data)
         .map((s) => normalizeSession(s, staffOnly))
         .filter((s) => !s.attendance_date || s.attendance_date.slice(0, 10) === todayIso);
@@ -736,11 +755,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       setSessions(newSessions);
 
-      // 6b. Fetch Field Work / Office Visit queue
-      const fwRes = await attendanceApi.getFieldWorkQueue({
-        office_id: selectedOfficeId,
-        status: 'all',
-      });
+      // 6b. Process Field Work / Office Visit queue
       if (!fwRes.error && fwRes.data) {
         const fwRows = extractArray<any>(fwRes.data).map((d) => ({
           ...normalizeOfficialDuty(d, staffOnly),
@@ -800,18 +815,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setOfficialDutyRequests(derivedFieldVisits);
       }
 
-      // 5. Fetch leave requests
-      const leaveRes = await leavesApi.getAll({ office_id: selectedOfficeId });
+      // 5. Process leave requests
       const newLeaves = extractArray<any>(leaveRes.data).map((l) => normalizeLeave(l, staffOnly));
       setLeaveRequests(newLeaves);
 
-      // 6. Fetch holidays
-      const holRes = await holidaysApi.getAll({ office_id: selectedOfficeId });
+      // 6. Process holidays
       const newHolidays = extractArray<any>(holRes.data).map(normalizeHoliday);
       setHolidays(newHolidays);
 
-      // 7. Fetch announcements (Admin & Super Admin)
-      const annRes = await announcementsApi.getAll({ office_id: selectedOfficeId });
+      // 7. Process announcements (Admin & Super Admin)
       if (annRes.data) {
         const cleanPdf = (v: any): string | null => {
           if (typeof v !== 'string') return null;
@@ -845,9 +857,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setAnnouncements(extractArray<any>(annRes.data).map(normalizeAnnouncement));
       }
 
-      // 8. Fetch audit logs (Super Admin only)
+      // 8. Process audit logs (Super Admin only)
       if (isSuperAdmin) {
-        const auditRes = await auditLogsApi.getAll({ limit: 500 });
         if (auditRes.data) {
           setAuditLogs(extractArray<AuditLog>(auditRes.data));
         }

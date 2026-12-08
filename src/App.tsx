@@ -79,6 +79,17 @@ export const AppContent: React.FC = () => {
     return subscribeApiLoading(setIsApiBusy);
   }, []);
 
+  // Reset active tab to dashboard on logout so re-login always lands on Dashboard
+  useEffect(() => {
+    if (!isLoading && !currentUser) {
+      setActiveTabState('dashboard');
+      sessionStorage.removeItem('tjb_active_tab');
+      if (window.location.hash) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
+    }
+  }, [currentUser, isLoading]);
+
   // Show full-screen loading animation while restoring session on refresh (prevents LoginPage flash)
   if (isLoading) {
     return (
