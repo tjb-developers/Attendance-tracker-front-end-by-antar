@@ -317,7 +317,7 @@ export const EmployeeManagement: React.FC = () => {
       emp_phone: empAny.emp_phone || emp.mobile_number || '',
       office_id: resolvedOfficeId,
       emp_DOB: empAny.emp_DOB || emp.date_of_birth || '',
-      emp_DOJ: empAny.emp_DOJ || '',
+      emp_DOJ: empAny.emp_DOJ || empAny.date_of_joining || '',
       emp_locality: empAny.emp_locality || '',
       emp_city: empAny.emp_city || '',
       emp_state: empAny.emp_state || '',
@@ -900,6 +900,7 @@ export const EmployeeManagement: React.FC = () => {
                     </span>
                     <p className="font-mono font-semibold text-slate-800 mt-0.5">
                       {(viewingEmployee as any).emp_DOJ ||
+                        (viewingEmployee as any).date_of_joining ||
                         new Date(viewingEmployee.created_at).toLocaleDateString()}
                     </p>
                   </div>

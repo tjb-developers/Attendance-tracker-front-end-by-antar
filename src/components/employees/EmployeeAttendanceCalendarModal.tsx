@@ -96,6 +96,30 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
+  const dojIso = (() => {
+    const raw = (employee as any).emp_DOJ || (employee as any).date_of_joining;
+    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 10) : null;
+  })();
+
+  const effectiveDays = days.map((d) => {
+    if (dojIso && d.day && d.day < dojIso) {
+      return { ...d, status: 'not_joined' as CalendarDayStatus };
+    }
+    return d;
+  });
+
+  const effectiveSummary = summary
+    ? {
+        ...summary,
+        present_days: effectiveDays.filter(
+          (d) => d.status === 'present' || d.status === 'in_progress' || d.status === 'weekly_off_worked' || d.status === 'holiday_worked'
+        ).length,
+        absent_days: effectiveDays.filter((d) => d.status === 'absent').length,
+        leave_days: effectiveDays.filter((d) => d.status === 'on_leave').length,
+        official_holidays: effectiveDays.filter((d) => d.status === 'official_holiday').length,
+      }
+    : null;
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
@@ -107,7 +131,10 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
               <h3 className="text-sm font-extrabold truncate">
                 Attendance Calendar — {employee.full_name}
               </h3>
-              <p className="text-[11px] text-slate-300 font-mono">{employee.employee_code}</p>
+              <p className="text-[11px] text-slate-300 font-mono">
+                {employee.employee_code}
+                {dojIso ? ` • DOJ: ${dojIso}` : ''}
+              </p>
             </div>
           </div>
           <button
@@ -136,32 +163,32 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
             </button>
           </div>
 
-          {summary && (
+          {effectiveSummary && (
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
               <div className="bg-white rounded-xl border border-slate-200 p-2.5">
                 <div className="text-[10px] font-bold uppercase text-slate-400">Present</div>
-                <div className="text-base font-extrabold text-emerald-700">{summary.present_days}</div>
+                <div className="text-base font-extrabold text-emerald-700">{effectiveSummary.present_days}</div>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 p-2.5">
                 <div className="text-[10px] font-bold uppercase text-slate-400">Absent</div>
-                <div className="text-base font-extrabold text-rose-700">{summary.absent_days}</div>
+                <div className="text-base font-extrabold text-rose-700">{effectiveSummary.absent_days}</div>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 p-2.5">
                 <div className="text-[10px] font-bold uppercase text-slate-400">Leave / Hol</div>
                 <div className="text-base font-extrabold text-purple-700">
-                  {summary.leave_days} / {summary.official_holidays}
+                  {effectiveSummary.leave_days} / {effectiveSummary.official_holidays}
                 </div>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 p-2.5">
                 <div className="text-[10px] font-bold uppercase text-slate-400">Total Work</div>
                 <div className="text-base font-extrabold text-slate-800">
-                  {(summary.total_work_minutes / 60).toFixed(1)}h
+                  {(effectiveSummary.total_work_minutes / 60).toFixed(1)}h
                 </div>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 p-2.5 col-span-2 sm:col-span-1">
                 <div className="text-[10px] font-bold uppercase text-slate-400">OT (Pend/Appr)</div>
                 <div className="text-base font-extrabold text-indigo-700">
-                  {summary.pending_overtime_minutes}m / {summary.approved_overtime_minutes}m
+                  {effectiveSummary.pending_overtime_minutes}m / {effectiveSummary.approved_overtime_minutes}m
                 </div>
               </div>
             </div>
@@ -197,12 +224,36 @@ export const EmployeeAttendanceCalendarModal: React.FC<EmployeeAttendanceCalenda
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {days.map((d) => {
+                  {effectiveDays.map((d) => {
                     const badge = STATUS_BADGE[d.status] || {
                       label: d.status,
                       cls: 'bg-slate-100 text-slate-700 border-slate-200',
                     };
-                    return (
+                    const dojIso = (() => {
+    const raw = (employee as any).emp_DOJ || (employee as any).date_of_joining;
+    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 10) : null;
+  })();
+
+  const effectiveDays = days.map((d) => {
+    if (dojIso && d.day && d.day < dojIso) {
+      return { ...d, status: 'not_joined' as CalendarDayStatus };
+    }
+    return d;
+  });
+
+  const effectiveSummary = summary
+    ? {
+        ...summary,
+        present_days: effectiveDays.filter(
+          (d) => d.status === 'present' || d.status === 'in_progress' || d.status === 'weekly_off_worked' || d.status === 'holiday_worked'
+        ).length,
+        absent_days: effectiveDays.filter((d) => d.status === 'absent').length,
+        leave_days: effectiveDays.filter((d) => d.status === 'on_leave').length,
+        official_holidays: effectiveDays.filter((d) => d.status === 'official_holiday').length,
+      }
+    : null;
+
+  return (
                       <tr key={d.day} className="hover:bg-slate-50">
                         <td className="py-2.5 px-3 font-mono font-bold text-slate-800">{d.day}</td>
                         <td className="py-2.5 px-3">

@@ -113,10 +113,21 @@ export const ReportsAndAnalytics: React.FC = () => {
           };
         })
       : filteredEmployees.map((emp) => {
-          const empSessions = filteredSessions.filter((s) => s.employee_id === emp.id);
+          const dojRaw = (emp as any).emp_DOJ || (emp as any).date_of_joining;
+          const dojIso = typeof dojRaw === 'string' && dojRaw.trim() ? dojRaw.trim().slice(0, 10) : null;
+          const empSessions = filteredSessions.filter((s) => {
+            if (s.employee_id !== emp.id) return false;
+            if (dojIso && s.attendance_date && s.attendance_date.slice(0, 10) < dojIso) return false;
+            return true;
+          });
           const daysPresent = empSessions.filter(
-            (s) => s.active_status !== 'not_checked_in' && s.active_status !== 'incomplete'
+            (s) =>
+              s.active_status !== 'not_checked_in' &&
+              s.active_status !== 'incomplete' &&
+              s.active_status !== 'absent'
           ).length;
+          // Do not fabricate Absent client-side; count only sessions explicitly marked absent by backend
+          const daysAbsent = empSessions.filter((s) => s.active_status === 'absent').length;
           const totalWorkingMins = empSessions.reduce(
             (acc, s) => acc + s.confirmed_working_minutes,
             0
@@ -126,8 +137,25 @@ export const ReportsAndAnalytics: React.FC = () => {
             (acc, s) => acc + s.approved_official_work_minutes,
             0
           );
-          const totalWorkingDaysInPeriod =
+          const baseWorkingDays =
             timeframe === 'week' ? 5 : timeframe === 'month' ? 22 : 250;
+          let totalWorkingDaysInPeriod = baseWorkingDays;
+          if (dojIso) {
+            const { from, to } = getDateRangeForTimeframe(timeframe);
+            if (dojIso > to) {
+              totalWorkingDaysInPeriod = 0;
+            } else if (dojIso > from) {
+              const startMs = new Date(`${dojIso}T00:00:00`).getTime();
+              const endMs = new Date(`${to}T00:00:00`).getTime();
+              const fromMs = new Date(`${from}T00:00:00`).getTime();
+              const fullSpan = Math.max(1, Math.round((endMs - fromMs) / 86400000) + 1);
+              const joinedSpan = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+              totalWorkingDaysInPeriod = Math.max(
+                daysPresent + daysAbsent,
+                Math.round((baseWorkingDays * joinedSpan) / fullSpan)
+              );
+            }
+          }
           const expectedWorkingMins = daysPresent * STANDARD_DAILY_WORKING_MINS;
           let overtimeMins = 0;
           let deficitMins = 0;
@@ -140,7 +168,7 @@ export const ReportsAndAnalytics: React.FC = () => {
             employee: emp,
             totalWorkingDays: totalWorkingDaysInPeriod,
             daysPresent,
-            daysAbsent: Math.max(0, totalWorkingDaysInPeriod - daysPresent),
+            daysAbsent,
             totalWorkingMins,
             totalBreakMins,
             approvedDutyMins,
