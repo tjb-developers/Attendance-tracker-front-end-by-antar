@@ -15,7 +15,7 @@ export interface DraftEntitlement {
 
 const CATEGORIES: { code: LeaveCategory; label: string }[] = [
   { code: 'CL', label: 'CL (Casual)' },
-  { code: 'PL', label: 'PL (Privilege)' },
+  { code: 'PL', label: 'PL (Paid Leave)' },
   { code: 'EL', label: 'EL (Earned)' },
 ];
 

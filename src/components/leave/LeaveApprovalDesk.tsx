@@ -91,7 +91,7 @@ export const LeaveApprovalDesk: React.FC = () => {
   const getLeaveTypeLabel = (type: string) => {
     const t = String(type || '').toUpperCase();
     if (t === 'CL') return 'CL — Casual';
-    if (t === 'PL') return 'PL — Privilege';
+    if (t === 'PL') return 'PL — Paid Leave';
     if (t === 'EL') return 'EL — Earned';
     return type;
   };
@@ -100,7 +100,7 @@ export const LeaveApprovalDesk: React.FC = () => {
     const t = String(type || '').toLowerCase();
     if (t === 'cl' || t.includes('casual')) {
       return 'bg-blue-50 text-blue-700 border-blue-200';
-    } else if (t === 'pl' || t.includes('privilege')) {
+    } else if (t === 'pl' || t.includes('paid')) {
       return 'bg-indigo-50 text-indigo-700 border-indigo-200';
     } else if (t === 'el' || t.includes('earned')) {
       return 'bg-emerald-50 text-emerald-700 border-emerald-200';
