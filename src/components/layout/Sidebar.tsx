@@ -17,6 +17,7 @@ import {
   Clock,
   ClipboardCheck,
   CalendarClock,
+  Shield,
 } from 'lucide-react';
 
 export type ActiveTab =
@@ -329,7 +330,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Footer Actions & Credits */}
-        <div className="p-3 border-t border-[#1B263B] bg-[#091420]">
+        <div className="p-3 border-t border-[#1B263B] bg-[#091420] space-y-1">
+          <a
+            href="/privacy-policy"
+            onClick={(e) => {
+              e.preventDefault();
+              setIsMobileOpen(false);
+              window.history.pushState(null, '', '/privacy-policy');
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }}
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#1B263B] transition cursor-pointer"
+          >
+            <Shield className="w-4 h-4 text-sky-400" />
+            <span>Privacy Policy</span>
+          </a>
           <button
             onClick={logout}
             className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 transition cursor-pointer"

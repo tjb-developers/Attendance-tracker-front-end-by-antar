@@ -20,6 +20,7 @@ import { GeofenceCalibration } from './components/superadmin/GeofenceCalibration
 import { HolidayManagement } from './components/superadmin/HolidayManagement';
 import { GlobalOverrides } from './components/superadmin/GlobalOverrides';
 import { SystemAuditLogs } from './components/superadmin/SystemAuditLogs';
+import { PrivacyPolicyPage } from './components/legal/PrivacyPolicyPage';
 
 const VALID_TABS: ActiveTab[] = [
   'dashboard',
@@ -47,9 +48,16 @@ const getInitialTab = (): ActiveTab => {
   return 'dashboard';
 };
 
+const checkIsPrivacyPolicy = (): boolean => {
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  return path === '/privacy-policy' || hash === 'privacy-policy';
+};
+
 export const AppContent: React.FC = () => {
   const { currentUser, isSuperAdmin, isLoading, refreshData } = useApp();
   const [activeTab, setActiveTabState] = useState<ActiveTab>(getInitialTab);
+  const [isPrivacyPolicy, setIsPrivacyPolicy] = useState<boolean>(checkIsPrivacyPolicy);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isApiBusy, setIsApiBusy] = useState(false);
 
@@ -64,15 +72,20 @@ export const AppContent: React.FC = () => {
   };
 
   useEffect(() => {
-    const onHashChange = () => {
+    const syncRoute = () => {
+      setIsPrivacyPolicy(checkIsPrivacyPolicy());
       const hashTab = window.location.hash.replace(/^#\/?/, '') as ActiveTab;
       if (VALID_TABS.includes(hashTab)) {
         setActiveTabState(hashTab);
         sessionStorage.setItem('tjb_active_tab', hashTab);
       }
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
   }, []);
 
   useEffect(() => {
@@ -89,6 +102,22 @@ export const AppContent: React.FC = () => {
       }
     }
   }, [currentUser, isLoading]);
+
+  // Public Privacy Policy route (no login required)
+  if (isPrivacyPolicy) {
+    return (
+      <>
+        <AppDialogHost />
+        <PrivacyPolicyPage
+          onBack={() => {
+            const target = currentUser ? `/#${activeTab}` : '/';
+            window.history.pushState(null, '', target);
+            setIsPrivacyPolicy(false);
+          }}
+        />
+      </>
+    );
+  }
 
   // Show full-screen loading animation while restoring session on refresh (prevents LoginPage flash)
   if (isLoading) {

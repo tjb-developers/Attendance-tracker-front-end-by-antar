@@ -627,8 +627,20 @@ export const LoginPage: React.FC = () => {
       </div>
 
       {/* Footer */}
-      <div className="mt-6 text-center text-xs text-slate-300 font-medium tracking-wide">
-        Designed and Developed by IT Team, TJB
+      <div className="mt-6 text-center text-xs text-slate-300 font-medium tracking-wide flex flex-col sm:flex-row items-center justify-center gap-2 sm:gap-3">
+        <span>Designed and Developed by IT Team, TJB</span>
+        <span className="hidden sm:inline text-slate-500">&bull;</span>
+        <a
+          href="/privacy-policy"
+          onClick={(e) => {
+            e.preventDefault();
+            window.history.pushState(null, '', '/privacy-policy');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
+          className="text-sky-300 hover:text-white underline underline-offset-4 transition"
+        >
+          Privacy Policy
+        </a>
       </div>
     </div>
   );
