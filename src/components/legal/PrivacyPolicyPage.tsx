@@ -212,9 +212,18 @@ export const PrivacyPolicyPage: React.FC<PrivacyPolicyPageProps> = ({ onBack }) 
               <Mail className="w-5 h-5 text-rose-600 flex-shrink-0" />
               <h2 className="text-base font-extrabold">7. Contact Us</h2>
             </div>
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-700">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-700 space-y-1">
               <p className="font-bold text-slate-900">IT Team, Tripura Jal Board</p>
               <p>Sakuntala Rd, Sadar, Agartala, Tripura 799001</p>
+              <p>
+                Email:{' '}
+                <a
+                  href="mailto:support.tjb2026@gmail.com"
+                  className="text-blue-600 hover:underline font-medium"
+                >
+                  support.tjb2026@gmail.com
+                </a>
+              </p>
             </div>
           </section>
         </div>
